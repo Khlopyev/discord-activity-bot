@@ -148,6 +148,11 @@ def _to_csv(rows) -> str:
     return text.getvalue()
 
 
+# Запись на ивенты участник делает сам, и к сбору статистики она не относится.
+SIGNUPS_NOTE = ("Записи на ивенты хранятся отдельно и этой настройкой не затрагиваются: "
+                "отменить запись можно кнопкой «Выйти» в приглашении.")
+
+
 class Admin(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -171,6 +176,7 @@ class Admin(commands.Cog):
             status = ("На этом сервере включён учёт: " + ", ".join(metrics) + ".\n"
                       "Текст сообщений не сохраняется. Отключить сбор и удалить свою "
                       "статистику можно через /optout.")
+        status += "\n" + SIGNUPS_NOTE
         await interaction.response.send_message(status, ephemeral=True)
 
     @app_commands.command(
@@ -196,7 +202,8 @@ class Admin(commands.Cog):
         await interaction.followup.send(
             "Готово. Сбор данных о вас на этом сервере остановлен, "
             f"вся накопленная статистика удалена (записей: {removed}).\n"
-            "Вернуть историю нельзя. Возобновить сбор — командой `/optin`.",
+            "Вернуть историю нельзя. Возобновить сбор — командой `/optin`.\n"
+            + SIGNUPS_NOTE,
             ephemeral=True,
         )
 
