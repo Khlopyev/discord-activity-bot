@@ -18,6 +18,8 @@ import discord
 
 from .card import CHART_DAYS, CardData, render_card
 from .config import Config
+from .trends import completed_week
+from .seasons import level_progress, season_bounds
 from .heatmap import HeatmapData, render_heatmap
 from .db import Database, GuildTotals, LeaderboardRow
 from .timeutil import (
@@ -256,6 +258,67 @@ class StatsService:
         return embed
 
     # --- карточка профиля (раздел 3.5) ---
+
+    async def season_embed(self, guild: discord.Guild, previous: bool = False) -> discord.Embed:
+        today = local_date(utcnow(), self.config.timezone)
+        start, end = season_bounds(today, previous)
+        scores = await self.db.season_scores(guild.id, start.isoformat(), min(today + timedelta(days=1), end).isoformat())
+        embed = discord.Embed(title=f"Сезон {start:%m.%Y} · Топ-10")
+        lines = []
+        for place, (user_id, xp) in enumerate(scores, 1):
+            level, _, _ = level_progress(xp)
+            lines.append(f"**{place}.** <@{user_id}> · **{xp} XP** · ур. {level}")
+        embed.description = "\n".join(lines) or "За этот месяц пока никто не набрал опыт."
+        embed.set_footer(text="За сутки: 2 XP за сообщение (до 60 XP) + 1 XP за минуту войса (до 60 XP).")
+        return embed
+
+    async def progress_embed(self, guild: discord.Guild, member: discord.abc.User) -> discord.Embed:
+        today = local_date(utcnow(), self.config.timezone)
+        start, _ = season_bounds(today)
+        scores = await self.db.season_scores(guild.id, start.isoformat(), (today + timedelta(days=1)).isoformat(), member.id)
+        xp = scores[0][1] if scores else 0
+        level, earned, needed = level_progress(xp)
+        monday = today - timedelta(days=today.weekday())
+        series = await self.db.user_daily_series(guild.id, member.id, since=monday.isoformat(), **self._weights)
+        week = completed_week(monday + timedelta(days=6), {k: v for k, v in series.items() if k <= today.isoformat()})
+        embed = discord.Embed(title=f"Мой прогресс · сезон {start:%m.%Y}")
+        embed.description = f"Уровень **{level}** · **{xp} XP** за месяц\nДо уровня {level + 1}: **{needed - earned} XP**"
+        goals = (("Сообщения", week.messages, 50), ("Минуты в войсе", week.voice // 60, 90),
+                 ("Активные дни", week.active_days, 3))
+        lines = [f"{'✓' if value >= goal else '○'} {label}: **{min(value, goal)}/{goal}**"
+                 for label, value, goal in goals]
+        embed.add_field(name=f"Задания недели · {monday:%d.%m}–{week.end:%d.%m}", value="\n".join(lines))
+        embed.set_footer(text=f"Новые задания каждый понедельник · {self.config.timezone_name}")
+        return embed
+
+    async def trend_embed(self, guild: discord.Guild, member: discord.abc.User) -> discord.Embed:
+        today = local_date(utcnow(), self.config.timezone)
+        series = await self.db.user_daily_series(
+            guild.id, member.id, since=(today - timedelta(days=14)).isoformat(), **self._weights
+        )
+        current = completed_week(today - timedelta(days=1), series)
+        previous = completed_week(today - timedelta(days=8), series)
+        embed = discord.Embed(title=f"Динамика активности · {member.display_name}")
+        for label, week in (("Последние 7 дней", current), ("Предыдущие 7 дней", previous)):
+            embed.add_field(
+                name=f"{label} · {week.start:%d.%m}–{week.end:%d.%m}",
+                value=(f"Сообщений: **{week.messages}**\n"
+                       f"В войсе: **{format_duration(week.voice)}**\n"
+                       f"Активных дней: **{week.active_days} из 7**"),
+            )
+        if current.active_days or previous.active_days:
+            voice_delta = current.voice - previous.voice
+            sign = "+" if voice_delta > 0 else "−" if voice_delta < 0 else ""
+            embed.add_field(
+                name="Изменение за неделю",
+                value=(f"Сообщения: **{current.messages - previous.messages:+d}** · "
+                       f"Войс: **{sign}{format_duration(abs(voice_delta))}**"),
+                inline=False,
+            )
+        else:
+            embed.description = "За эти две недели у бота нет записей о сообщениях или войсе."
+        embed.set_footer(text=f"Только завершённые сутки · {self.config.timezone_name}")
+        return embed
 
     async def profile_card(
         self, guild: discord.Guild, member: discord.Member | discord.abc.User

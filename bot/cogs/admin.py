@@ -157,6 +157,22 @@ class Admin(commands.Cog):
 
     # --- приватность, доступно всем ---
 
+    @app_commands.command(name="privacy", description="Проверить сбор своей статистики на этом сервере")
+    @app_commands.guild_only()
+    async def privacy(self, interaction: discord.Interaction) -> None:
+        if self.settings.is_opted_out(interaction.guild_id, interaction.user.id):
+            status = "Сбор вашей статистики отключён. Возобновить его можно через /optin."
+        else:
+            metrics = ["время в голосовых каналах", "число сообщений"]
+            if self.bot.config.track_char_count:
+                metrics.append("число символов")
+            if self.bot.config.enable_presence_tracking:
+                metrics.append("активности Rich Presence")
+            status = ("На этом сервере включён учёт: " + ", ".join(metrics) + ".\n"
+                      "Текст сообщений не сохраняется. Отключить сбор и удалить свою "
+                      "статистику можно через /optout.")
+        await interaction.response.send_message(status, ephemeral=True)
+
     @app_commands.command(
         name="optout", description="Отказаться от сбора статистики и удалить свою историю"
     )
@@ -167,6 +183,9 @@ class Admin(commands.Cog):
 
         await interaction.response.defer(ephemeral=True)
         await self.settings.set_optout(guild_id, user_id, True)
+        tracker = self.bot.get_cog("TextTracker")
+        if tracker is not None:
+            await tracker.discard_user(guild_id, user_id)
         # Закрываем то, что уже открыто, иначе фоновая задача досчитает время.
         await self._drop_open_sessions(interaction.user)
         removed = await self.db.purge_user(guild_id, user_id)

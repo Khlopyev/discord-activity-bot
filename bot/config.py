@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
@@ -78,8 +78,8 @@ def _activity_types(name: str) -> frozenset[str]:
 
 @dataclass(frozen=True)
 class Config:
-    token: str
-    command_prefix: str
+    token: str = field(repr=False)
+    command_prefix: str | None
     database_path: str
     timezone: ZoneInfo
     timezone_name: str
@@ -97,6 +97,14 @@ class Config:
     combined_voice_weight: float
     combined_message_weight: float
     raw_retention_days: int
+
+    @property
+    def enable_text_commands(self) -> bool:
+        return self.command_prefix is not None
+
+    @property
+    def needs_message_content(self) -> bool:
+        return self.enable_text_commands or self.track_char_count
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -116,7 +124,8 @@ class Config:
 
         return cls(
             token=token,
-            command_prefix=(os.getenv("COMMAND_PREFIX") or "!").strip() or "!",
+            command_prefix=((os.getenv("COMMAND_PREFIX") or "!").strip() or "!")
+            if _bool("ENABLE_TEXT_COMMANDS", True) else None,
             database_path=(os.getenv("DATABASE_PATH") or "data/activity.db").strip(),
             timezone=tz,
             timezone_name=tz_name,

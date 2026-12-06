@@ -14,6 +14,8 @@ from zoneinfo import ZoneInfo
 import aiosqlite
 
 from .timeutil import ISO_DATE, from_iso, split_into_hours, sqlite_weekday, to_iso, utcnow
+from .community import board
+from .community.signups import SCHEMA as SIGNUP_SCHEMA, Signups
 
 log = logging.getLogger(__name__)
 
@@ -127,6 +129,9 @@ class Database:
         await self._conn.execute("PRAGMA synchronous=NORMAL")
         await self._conn.execute("PRAGMA busy_timeout=5000")
         await self._conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        await self._conn.executescript(board.SCHEMA)
+        await self._conn.executescript(SIGNUP_SCHEMA)
+        self.signups = Signups(self._conn, self._lock)
         await self._conn.commit()
         await self.ensure_statistics()
         log.info("БД готова: %s", self._path.resolve())
@@ -786,6 +791,27 @@ class Database:
             await self.conn.commit()
 
     # --- выборки ---
+
+    async def community_board(self, action, guild, task, value, priority, request_id):
+        sql, params = board.board_query(action, guild, task, value, priority, request_id)
+        async with self._lock:
+            try:
+                async with self.conn.execute(sql, params) as cursor:
+                    rows = await cursor.fetchall()
+                if action not in board.READ:
+                    await self.conn.commit()
+            except BaseException:
+                if action not in board.READ:
+                    await self.conn.rollback()
+                raise
+        return rows
+
+    async def season_scores(self, guild_id: int, start: str, end: str, user_id: int | None = None):
+        from .seasons import season_query
+
+        params = {"guild": guild_id, "start": start, "end": end, "user": user_id}
+        async with self.conn.execute(season_query(user_id is not None), params) as cursor:
+            return [(row["user_id"], row["xp"]) for row in await cursor.fetchall()]
 
     async def leaderboard(
         self,
