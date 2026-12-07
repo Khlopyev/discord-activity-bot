@@ -2,6 +2,8 @@
 
 from datetime import datetime, timedelta, timezone
 
+from ..i18n import UserError
+
 OPTIONS = {
     "invite": "Время для приглашения", "deadline": "Дедлайн регистрации",
     "shifts": "Дежурства на сутки", "finish": "Время окончания",
@@ -18,7 +20,7 @@ def localize(wall, zone):
         if instant.astimezone(zone).replace(tzinfo=None) == wall and instant not in candidates:
             candidates.append(instant)
     if len(candidates) != 1:
-        raise ValueError("Это время пропущено или неоднозначно при переводе часов. Укажите смещение, например +03:00.")
+        raise UserError("time.error.ambiguous")
     return candidates[0]
 
 
@@ -29,9 +31,9 @@ def parse_moment(raw, zone):
             raise ValueError
         local = datetime.fromisoformat(raw.strip())
     except ValueError as exc:
-        raise ValueError("Введите дату и время: 2027-01-30 19:00, при необходимости со смещением.") from exc
+        raise UserError("time.error.format") from exc
     if not 2000 <= local.year <= 2099:
-        raise ValueError("Допустимы 2000–2099 гг., 1–1440 минут, 1–16 частей и перерывы до 120 минут.")
+        raise UserError("time.error.year")
     return localize(local,zone) if local.tzinfo is None else local.astimezone(timezone.utc)
 
 

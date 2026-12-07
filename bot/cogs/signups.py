@@ -1,4 +1,7 @@
-"""Карточки ивентов: публичный состав, ответы кнопками и личные подсказки."""
+"""Карточки ивентов: публичный состав, ответы кнопками и личные подсказки.
+
+Личный ответ — на языке клиента того, кто нажал. Карточка — на языке ивента.
+"""
 
 import logging
 from io import BytesIO
@@ -9,6 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from ..community.schedule import parse_moment
+from ..i18n import error_text, lang_of, t
 
 log = logging.getLogger(__name__)
 
@@ -18,21 +22,21 @@ CARD_ACTIONS = ("join", "maybe", "no", "checkin", "status")
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 FIELD_LIMIT = 900  # Четыре списка по 900 плюс описание укладываются в 6000 символов embed.
 CLEAR = "-"
+LANGUAGE_CHOICES = [app_commands.Choice(name="Русский", value="ru"),
+                    app_commands.Choice(name="English", value="en")]
 
 
 class SignupButton(discord.ui.DynamicItem[discord.ui.Button],
                    template=r"signup:(?P<action>join|leave|status|checkin|maybe|no):(?P<event>[0-9]{1,18})"):
-    LABELS = {"join": "Иду", "maybe": "Возможно", "no": "Не иду", "checkin": "Я на месте",
-              "status": "Моё место", "leave": "Выйти"}
     EMOJI = {"join": "✅", "maybe": "❓", "no": "❌", "checkin": "📍"}
 
-    def __init__(self, event: int, action: str):
+    def __init__(self, event: int, action: str, lang: str = "ru"):
         self.event = event
         self.action = action
         style = {"join": discord.ButtonStyle.success,
                  "checkin": discord.ButtonStyle.primary}.get(action, discord.ButtonStyle.secondary)
         super().__init__(discord.ui.Button(
-            label=self.LABELS[action], emoji=self.EMOJI.get(action),
+            label=t(lang, f"signup.button.{action}"), emoji=self.EMOJI.get(action),
             custom_id=f"signup:{action}:{event}", style=style,
         ))
 
@@ -42,32 +46,35 @@ class SignupButton(discord.ui.DynamicItem[discord.ui.Button],
 
     async def callback(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
+        lang = lang_of(interaction.locale)
         store = interaction.client.db.signups
         try:
             state = await store.update(
                 interaction.guild_id, interaction.channel_id, self.event, interaction.user.id, self.action
             )
         except ValueError as exc:
-            await interaction.followup.send(str(exc), ephemeral=True)
+            await interaction.followup.send(error_text(lang, exc), ephemeral=True)
             # Кнопки закрытого ивента на старом сообщении убираем при первом же клике.
             await refresh(store, interaction.guild_id, interaction.channel_id, self.event, interaction.message)
             return
-        body = "Запись закрыта." if state.closed else state.position()
-        if not state.closed:
-            body += (f"\nВ составе: {min(state.total, state.capacity)}/{state.capacity}"
-                     f" · в резерве: {max(0, state.total - state.capacity)}")
+        if state.closed:
+            body = t(lang, "signup.reply.closed")
+        else:
+            body = state.position(lang) + "\n" + t(
+                lang, "signup.reply.counts", main=min(state.total, state.capacity),
+                capacity=state.capacity, reserve=max(0, state.total - state.capacity))
         await interaction.followup.send(body, ephemeral=True)
         if self.action != "status":
             await refresh(store, interaction.guild_id, interaction.channel_id, self.event, interaction.message)
 
 
-def mentions(users, ready=(), limit=FIELD_LIMIT):
+def mentions(lang, users, ready=(), limit=FIELD_LIMIT):
     """Список упоминаний для поля embed. Упоминание в embed показывает имя и никого не пингует."""
     ready = set(ready)
     lines = [f"<@{uid}>" + (" ✔" if uid in ready else "") for uid in users]
     text = ""
     for shown, line in enumerate(lines):
-        tail = f"\n…и ещё {len(lines) - shown}"
+        tail = "\n" + t(lang, "signup.card.more", n=len(lines) - shown)
         if len(text) + len(line) + 1 + len(tail) > limit:
             return text + tail
         text += ("\n" if text else "") + line
@@ -76,41 +83,43 @@ def mentions(users, ready=(), limit=FIELD_LIMIT):
 
 def card(state):
     """Embed и кнопки ивента. Закрытый ивент — без кнопок и без состава."""
+    lang = state.lang
     title = ("🔒 " if state.closed else "") + state.title
     embed = discord.Embed(title=title[:256], description=state.description, color=discord.Color.gold())
     if state.starts_at:
         when = f"<t:{state.starts_at}:F>"
         if state.duration:
             when += f" — <t:{state.starts_at + state.duration * 60}:t>"
-        embed.add_field(name="Время", value=f"{when}\n<t:{state.starts_at}:R>", inline=False)
+        embed.add_field(name=t(lang, "signup.card.time"), value=f"{when}\n<t:{state.starts_at}:R>", inline=False)
     if state.location:
-        embed.add_field(name="Место", value=state.location, inline=False)
+        embed.add_field(name=t(lang, "signup.card.location"), value=state.location, inline=False)
     if state.image:
         embed.set_image(url=f"attachment://{state.image}")
     if state.closed:
-        embed.add_field(name="Запись закрыта", value="Состав удалён.", inline=False)
-        embed.set_footer(text=f"Ивент #{state.event_id}")
+        embed.add_field(name=t(lang, "signup.card.closed_name"), value=t(lang, "signup.card.closed_value"),
+                        inline=False)
+        embed.set_footer(text=t(lang, "signup.card.footer_closed", event=state.event_id))
         return {"embed": embed, "view": None}
 
     main, reserve = state.main, state.reserve
     if state.hidden:
-        embed.add_field(name="Состав", inline=False, value=(
-            f"✅ Идут: {len(main)}/{state.capacity} · ⏳ резерв: {len(reserve)}\n"
-            f"❓ Возможно: {len(state.maybe_users)} · ❌ не идут: {len(state.no_users)}\n"
-            "Список видит организатор. Своё место — кнопкой «Моё место»."))
+        embed.add_field(name=t(lang, "signup.card.roster"), inline=False, value=t(
+            lang, "signup.card.hidden_summary", main=len(main), capacity=state.capacity,
+            reserve=len(reserve), maybe=len(state.maybe_users), no=len(state.no_users)))
     else:
-        embed.add_field(name=f"✅ Идут ({len(main)}/{state.capacity})", value=mentions(main, state.ready_users))
+        embed.add_field(name=t(lang, "signup.card.going", count=len(main), capacity=state.capacity),
+                        value=mentions(lang, main, state.ready_users))
         if reserve:
-            embed.add_field(name=f"⏳ Резерв ({len(reserve)})", value=mentions(reserve))
-        embed.add_field(name=f"❓ Возможно ({len(state.maybe_users)})", value=mentions(state.maybe_users))
-        embed.add_field(name=f"❌ Не идут ({len(state.no_users)})", value=mentions(state.no_users))
-    footer = f"Ивент #{state.event_id} · когда основа заполнится, следующие встают в резерв"
-    if state.ready_users and not state.hidden:
-        footer += " · ✔ на месте"
-    embed.set_footer(text=footer)
+            embed.add_field(name=t(lang, "signup.card.reserve", count=len(reserve)), value=mentions(lang, reserve))
+        embed.add_field(name=t(lang, "signup.card.maybe", count=len(state.maybe_users)),
+                        value=mentions(lang, state.maybe_users))
+        embed.add_field(name=t(lang, "signup.card.no", count=len(state.no_users)),
+                        value=mentions(lang, state.no_users))
+    footer = "signup.card.footer_ready" if state.ready_users and not state.hidden else "signup.card.footer"
+    embed.set_footer(text=t(lang, footer, event=state.event_id))
     view = discord.ui.View(timeout=None)
     for action in CARD_ACTIONS:
-        view.add_item(SignupButton(state.event_id, action))
+        view.add_item(SignupButton(state.event_id, action, lang))
     return {"embed": embed, "view": view}
 
 
@@ -141,15 +150,8 @@ def ping_for(role):
     return {"content": role.mention, "allowed_mentions": discord.AllowedMentions(roles=[role])}
 
 
-def image_name(attachment):
-    suffix = PurePath(attachment.filename).suffix.lower()
-    if suffix not in IMAGE_TYPES:
-        raise ValueError("Картинка должна быть в формате PNG, JPG, GIF или WEBP.")
-    return f"event{suffix}"
-
-
 class SignupCommands(commands.Cog):
-    signup = app_commands.Group(name="signup", description="Запись на ивенты в этом канале", guild_only=True)
+    signup = app_commands.Group(name="signup", description="Event sign-ups in this channel", guild_only=True)
 
     def __init__(self, bot):
         self.store = bot.db.signups
@@ -162,15 +164,20 @@ class SignupCommands(commands.Cog):
             return {"starts_at": None}
         return {"starts_at": int(parse_moment(raw, self.zone).timestamp())}
 
-    @signup.command(name="create", description="Открыть запись и опубликовать карточку ивента")
+    async def _reply(self, interaction, key, **values):
+        await interaction.followup.send(t(lang_of(interaction.locale), key, **values), ephemeral=True)
+
+    @signup.command(name="create", description="Open sign-ups and post the event card")
     @app_commands.describe(
-        title="Название ивента", places="Количество мест в основе",
-        when="Начало: 2027-01-30 19:00 по времени сервера или со смещением",
-        duration="Длительность в минутах", description="Описание и правила",
-        location="Где проходит: сервер, карта, голосовой канал", image="Картинка для карточки",
-        ping="Кого упомянуть при публикации", thread="Создать ветку для обсуждения",
-        hidden="Скрыть список участников: в карточке останутся только числа",
+        title="Event title", places="Places in the main roster",
+        when="Start: 2027-01-30 19:00 in server time or with an offset",
+        duration="Duration in minutes", description="Description and rules",
+        location="Where: game server, map, voice channel", image="Image for the card",
+        ping="Who to mention when posting", thread="Create a discussion thread",
+        hidden="Hide the roster: the card shows only counts",
+        language="Card language. Default: your Discord language",
     )
+    @app_commands.choices(language=LANGUAGE_CHOICES)
     @app_commands.checks.has_permissions(manage_guild=True)
     async def create(self, interaction: discord.Interaction, title: str,
                      places: app_commands.Range[int, 1, 100],
@@ -180,19 +187,25 @@ class SignupCommands(commands.Cog):
                      location: app_commands.Range[str, 1, 200] | None = None,
                      image: discord.Attachment | None = None,
                      ping: discord.Role | None = None,
-                     thread: bool = True, hidden: bool = False):
+                     thread: bool = True, hidden: bool = False,
+                     language: app_commands.Choice[str] | None = None):
         await interaction.response.defer(ephemeral=True)
+        lang = language.value if language else lang_of(interaction.locale)
         details = {"description": description, "duration": duration, "location": location,
-                   "hidden": hidden, **self._moment(when)}
+                   "hidden": hidden, "lang": lang, **self._moment(when)}
         if image is not None:
-            details["image"] = image_name(image)
+            suffix = PurePath(image.filename).suffix.lower()
+            if suffix not in IMAGE_TYPES:
+                await self._reply(interaction, "signup.error.image")
+                return
+            details["image"] = f"event{suffix}"
         state = await self.store.create(interaction.guild_id, interaction.channel_id, interaction.id,
                                         title, places, **details)
         await self._publish(interaction, state, image=image, ping=ping, thread=thread)
 
     async def _publish(self, interaction, state, *, image=None, ping=None, thread=False):
         if state.closed:
-            await interaction.followup.send("Запись уже закрыта.", ephemeral=True)
+            await self._reply(interaction, "signup.publish.closed")
             return
         message_args = {**card(state), **ping_for(ping)}
         file = await self._image_file(interaction, state, image)
@@ -201,17 +214,17 @@ class SignupCommands(commands.Cog):
         try:
             message = await interaction.channel.send(**message_args)
         except discord.HTTPException:
-            await interaction.followup.send(
-                f"Ивент #{state.event_id} сохранён. Проверьте права бота и повторите /signup publish.", ephemeral=True)
+            await self._reply(interaction, "signup.publish.failed", event=state.event_id)
             return
         await self.store.set_message(interaction.guild_id, interaction.channel_id, state.event_id, message.id)
-        note = ""
+        lang = lang_of(interaction.locale)
+        body = t(lang, "signup.publish.done", url=message.jump_url)
         if thread:
             try:
                 await message.create_thread(name=state.title[:100])
             except discord.HTTPException:
-                note = "\nВетку создать не удалось: проверьте у бота право «Создавать публичные ветки»."
-        await interaction.followup.send(f"Приглашение опубликовано: {message.jump_url}{note}", ephemeral=True)
+                body += "\n" + t(lang, "signup.publish.thread_failed")
+        await interaction.followup.send(body, ephemeral=True)
 
     async def _image_file(self, interaction, state, image):
         """Картинка для публикации: новая или взятая из прошлой карточки."""
@@ -235,12 +248,15 @@ class SignupCommands(commands.Cog):
         message = interaction.channel.get_partial_message(state.message_id)
         await refresh(self.store, interaction.guild_id, interaction.channel_id, state.event_id, message)
 
-    @signup.command(name="edit", description="Изменить ивент. «-» очищает поле")
+    @signup.command(name="edit", description="Edit an event. \"-\" clears a field")
     @app_commands.describe(
-        event="Номер ивента", title="Новое название", places="Мест в основе: лишние уйдут в резерв",
-        when="Начало: 2027-01-30 19:00 или «-»", duration="Длительность в минутах",
-        description="Описание или «-»", location="Место или «-»", hidden="Скрыть список участников",
+        event="Event number", title="New title",
+        places="Places in the main roster: extra people move to the waitlist",
+        when="Start: 2027-01-30 19:00 or \"-\"", duration="Duration in minutes",
+        description="Description or \"-\"", location="Location or \"-\"", hidden="Hide the roster",
+        language="Card language. Default: your Discord language",
     )
+    @app_commands.choices(language=LANGUAGE_CHOICES)
     @app_commands.checks.has_permissions(manage_guild=True)
     async def edit(self, interaction: discord.Interaction, event: int,
                    title: str | None = None,
@@ -249,90 +265,100 @@ class SignupCommands(commands.Cog):
                    duration: app_commands.Range[int, 1, 1440] | None = None,
                    description: app_commands.Range[str, 1, 1500] | None = None,
                    location: app_commands.Range[str, 1, 200] | None = None,
-                   hidden: bool | None = None):
+                   hidden: bool | None = None,
+                   language: app_commands.Choice[str] | None = None):
         await interaction.response.defer(ephemeral=True)
         changes = {"title": title, "capacity": places, "duration": duration, "hidden": hidden,
-                   "description": description, "location": location}
+                   "description": description, "location": location,
+                   "lang": language.value if language else None}
         changes = {key: value for key, value in changes.items() if value is not None}
         for key in ("description", "location"):
             if isinstance(changes.get(key), str) and changes[key].strip() == CLEAR:
                 changes[key] = ""
         changes.update(self._moment(when))
         if not changes:
-            await interaction.followup.send("Укажите, что изменить.", ephemeral=True)
+            await self._reply(interaction, "signup.edit.empty")
             return
         state = await self.store.edit(interaction.guild_id, interaction.channel_id, event, **changes)
         await self._refresh_card(interaction, state)
-        await interaction.followup.send(f"Ивент #{event} обновлён.", ephemeral=True)
+        await self._reply(interaction, "signup.edit.done", event=event)
 
-    @signup.command(name="publish", description="Повторно опубликовать карточку того же ивента")
+    @signup.command(name="publish", description="Post the card for the same event again")
+    @app_commands.describe(event="Event number")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def publish(self, interaction: discord.Interaction, event: int):
         await interaction.response.defer(ephemeral=True)
         state = await self.store.update(interaction.guild_id, interaction.channel_id, event, interaction.user.id, "roster")
         await self._publish(interaction, state)
 
-    @signup.command(name="list", description="Открытые записи этого канала")
+    @signup.command(name="list", description="Open events in this channel")
     async def listing(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
+        lang = lang_of(interaction.locale)
         rows = await self.store.listing(interaction.guild_id, interaction.channel_id)
-        text = "\n".join(f"#{row[0]} · {row[1]} · мест: {row[2]}" for row in rows)
-        await interaction.followup.send(embed=discord.Embed(title="Открытая запись", description=text or "Пока пусто."),
-                                        ephemeral=True)
+        text = "\n".join(t(lang, "signup.list.row", event=row[0], title=row[1], capacity=row[2]) for row in rows)
+        embed = discord.Embed(title=t(lang, "signup.list.title"), description=text or t(lang, "signup.list.empty"))
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
-    @signup.command(name="roster", description="Посмотреть состав и порядок резерва")
+    @signup.command(name="roster", description="Show the roster and waitlist order")
+    @app_commands.describe(event="Event number")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def roster(self, interaction: discord.Interaction, event: int):
         await interaction.response.defer(ephemeral=True)
+        lang = lang_of(interaction.locale)
         state = await self.store.update(interaction.guild_id, interaction.channel_id, event, interaction.user.id, "roster")
         ready = set(state.ready_users)
         lines = []
         for i, uid in enumerate(state.users, 1):
             if i > state.capacity:
-                lines.append(f"Резерв {i-state.capacity}. <@{uid}>")
+                lines.append(t(lang, "signup.roster.reserve", number=i - state.capacity, user=uid))
             else:
-                status = "на месте" if uid in ready else "ожидаем"
-                lines.append(f"{i}. <@{uid}> · {status}")
-        for label, users in (("Возможно", state.maybe_users), ("Не идут", state.no_users)):
+                status = t(lang, "signup.roster.here" if uid in ready else "signup.roster.waiting")
+                lines.append(t(lang, "signup.roster.main", place=i, user=uid, status=status))
+        for key, users in (("signup.roster.maybe", state.maybe_users), ("signup.roster.no", state.no_users)):
             if users:
-                lines.append(f"{label}: " + ", ".join(f"<@{uid}>" for uid in users))
-        body = "\n".join(lines) or ("Запись закрыта, состав удалён." if state.closed else "Пока никто не записался.")
+                lines.append(t(lang, key, users=", ".join(f"<@{uid}>" for uid in users)))
+        body = "\n".join(lines) or t(lang, "signup.roster.closed" if state.closed else "signup.roster.empty")
         if len(body) > 3500:
             await interaction.followup.send(file=discord.File(BytesIO(body.encode()), filename="roster.txt"), ephemeral=True)
         else:
             await interaction.followup.send(embed=discord.Embed(title=state.title, description=body), ephemeral=True)
 
-    @signup.command(name="teams", description="Разделить состав ивента на команды")
-    @app_commands.describe(event="Номер ивента", count="Количество команд",
-                           ready_only="Только подтвердившие присутствие. Выключите для всей основы.")
+    @signup.command(name="teams", description="Split the event roster into teams")
+    @app_commands.describe(event="Event number", count="Number of teams",
+                           ready_only="Only checked-in players. Turn off to use the whole main roster")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def teams(self, interaction: discord.Interaction, event: int,
                     count: app_commands.Range[int, 2, 20], ready_only: bool = True):
         await interaction.response.defer(ephemeral=True)
+        lang = lang_of(interaction.locale)
         state = await self.store.update(interaction.guild_id, interaction.channel_id, event, interaction.user.id, "roster")
         groups = state.teams(count, ready_only)
-        lines = [f"**Команда {i}** · " + ", ".join(f"<@{uid}>" for uid in group)
+        lines = [t(lang, "signup.teams.team", number=i, players=", ".join(f"<@{uid}>" for uid in group))
                  for i, group in enumerate(groups, 1)]
         embed = discord.Embed(title=state.title, description="\n".join(lines))
-        embed.set_footer(text="Только отметившиеся" if ready_only else "Весь основной состав")
+        embed.set_footer(text=t(lang, "signup.teams.ready_only" if ready_only else "signup.teams.everyone"))
         await interaction.followup.send(embed=embed, ephemeral=True)
 
-    @signup.command(name="close", description="Закрыть ивент и удалить список участников")
+    @signup.command(name="close", description="Close the event and delete the roster")
+    @app_commands.describe(event="Event number", confirm="Confirm that the roster will be deleted")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def close_signup(self, interaction: discord.Interaction, event: int, confirm: bool):
         if not confirm:
-            await interaction.response.send_message("Для закрытия и удаления состава подтвердите действие.", ephemeral=True)
+            await interaction.response.send_message(t(lang_of(interaction.locale), "signup.close.confirm"),
+                                                    ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
         state = await self.store.update(interaction.guild_id, interaction.channel_id, event, interaction.user.id, "close")
         await self._refresh_card(interaction, state)
-        await interaction.followup.send("Запись закрыта, список участников удалён.", ephemeral=True)
+        await self._reply(interaction, "signup.close.done")
 
     async def cog_app_command_error(self, interaction, error):
+        lang = lang_of(interaction.locale)
         if isinstance(error, app_commands.MissingPermissions):
-            message = "Для этого действия нужно право «Управлять сервером»."
+            message = t(lang, "signup.error.permission")
         elif isinstance(getattr(error, "original", None), ValueError):
-            message = str(error.original)
+            message = error_text(lang, error.original)
         else:
             raise error
         if interaction.response.is_done():
