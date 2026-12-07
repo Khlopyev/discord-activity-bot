@@ -30,7 +30,7 @@ async def test_privacy_status_is_private_and_scoped(opted_out):
     reply = interaction.response.send_message.await_args
     assert reply.kwargs == {"ephemeral": True}
     assert ("/optin" if opted_out else "/optout") in reply.args[0]
-    assert "«Выйти»" in reply.args[0]
+    assert "«Не иду»" in reply.args[0]
 
 
 @pytest.mark.asyncio

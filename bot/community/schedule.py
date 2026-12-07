@@ -22,16 +22,23 @@ def localize(wall, zone):
     return candidates[0]
 
 
-def timetable(action, raw, zone, minutes=60, parts=4, pause=5):
+def parse_moment(raw, zone):
+    """«2027-01-30 19:00» в зоне сервера или со смещением → момент в UTC."""
     try:
         if not ("T" in raw or " " in raw):
             raise ValueError
-        local = datetime.fromisoformat(raw)
+        local = datetime.fromisoformat(raw.strip())
     except ValueError as exc:
         raise ValueError("Введите дату и время: 2027-01-30 19:00, при необходимости со смещением.") from exc
-    if not 2000 <= local.year <= 2099 or not 1 <= minutes <= 1440 or not 1 <= parts <= 16 or not 0 <= pause <= 120:
+    if not 2000 <= local.year <= 2099:
         raise ValueError("Допустимы 2000–2099 гг., 1–1440 минут, 1–16 частей и перерывы до 120 минут.")
-    start = localize(local,zone) if local.tzinfo is None else local.astimezone(timezone.utc)
+    return localize(local,zone) if local.tzinfo is None else local.astimezone(timezone.utc)
+
+
+def timetable(action, raw, zone, minutes=60, parts=4, pause=5):
+    if not 1 <= minutes <= 1440 or not 1 <= parts <= 16 or not 0 <= pause <= 120:
+        raise ValueError("Допустимы 2000–2099 гг., 1–1440 минут, 1–16 частей и перерывы до 120 минут.")
+    start = parse_moment(raw, zone)
     def stamp(t):
         return f"<t:{int(t.timestamp())}:F>"
     def at(offset):

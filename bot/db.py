@@ -15,7 +15,7 @@ import aiosqlite
 
 from .timeutil import ISO_DATE, from_iso, split_into_hours, sqlite_weekday, to_iso, utcnow
 from .community import board
-from .community.signups import SCHEMA as SIGNUP_SCHEMA, Signups
+from .community.signups import Signups, migrate as migrate_signups
 
 log = logging.getLogger(__name__)
 
@@ -130,7 +130,7 @@ class Database:
         await self._conn.execute("PRAGMA busy_timeout=5000")
         await self._conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
         await self._conn.executescript(board.SCHEMA)
-        await self._conn.executescript(SIGNUP_SCHEMA)
+        await migrate_signups(self._conn)
         self.signups = Signups(self._conn, self._lock)
         await self._conn.commit()
         await self.ensure_statistics()

@@ -127,3 +127,34 @@ class SignupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(closed.ready_users,())
         with self.assertRaises(ValueError):
             closed.teams(2,False)
+
+    async def test_replies_free_seats_and_keep_order(self):
+        for uid in (60, 61):
+            await self.a.update(10,20,self.event,uid,"join")
+        await self.a.update(10,20,self.event,60,"checkin")
+        # Ответ «возможно» освобождает место и снимает отметку.
+        state = await self.a.update(10,20,self.event,60,"maybe")
+        self.assertEqual((state.place,state.answer,state.checked_in),(None,"maybe",False))
+        self.assertEqual((await self.b.update(10,20,self.event,61,"status")).place,1)
+        for uid in (62,63):
+            await self.a.update(10,20,self.event,uid,"maybe")
+        await self.a.update(10,20,self.event,60,"maybe")  # повторный клик порядок не меняет
+        await self.a.update(10,20,self.event,62,"no")
+        roster = await self.a.update(10,20,self.event,0,"roster")
+        self.assertEqual((roster.maybe_users,roster.no_users),((60,63),(62,)))
+        # Запись снимает ответ, «Выйти» со старой карточки убирает отовсюду.
+        await self.a.update(10,20,self.event,63,"join")
+        await self.a.update(10,20,self.event,62,"leave")
+        roster = await self.b.update(10,20,self.event,0,"roster")
+        self.assertEqual((roster.users,roster.maybe_users,roster.no_users),((61,63),(60,),()))
+        self.assertEqual((await self.a.update(10,20,self.event,62,"status")).position(),"Вы не записаны.")
+
+    async def test_edit_validates_and_rejects_closed(self):
+        state = await self.a.edit(10,20,self.event,capacity=3,description="  ",duration=90)
+        self.assertEqual((state.capacity,state.description,state.duration),(3,None,90))
+        for bad in ({"capacity":0},{"duration":0},{"title":" "},{"location":"x"*201},{"color":"red"}):
+            with self.assertRaises(ValueError):
+                await self.a.edit(10,20,self.event,**bad)
+        await self.a.update(10,20,self.event,0,"close")
+        with self.assertRaises(ValueError):
+            await self.a.edit(10,20,self.event,title="После закрытия")
