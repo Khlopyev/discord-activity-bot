@@ -87,16 +87,21 @@ docker run --rm hello-world
 
 ```
 PS> cd C:\Projects
-PS> scp -r discord-acb\bot discord-acb\tools discord-acb\assets discord-acb\tests bot@ВАШ_IP:~/discord-acb/
+PS> scp -r discord-activity-bot\bot discord-activity-bot\tools discord-activity-bot\assets discord-activity-bot\tests bot@ВАШ_IP:~/discord-acb/
 ```
 
 Если `scp` ругается, что каталога нет — создайте его на сервере заранее:
 `mkdir -p ~/discord-acb`.
 
+Локальная папка называется так же, как репозиторий, — `discord-activity-bot`.
+Каталог на сервере — `~/discord-acb`: это значение по умолчанию у `deploy.yml`
+и `scripts/deploy-local.ps1`. Другой путь задаётся секретом `DEPLOY_PATH` (раздел 8)
+и параметром `-Path` скрипта.
+
 Отдельно файлы из корня:
 
 ```
-PS> cd C:\Projects\discord-acb
+PS> cd C:\Projects\discord-activity-bot
 PS> scp Dockerfile docker-compose.yml deploy.sh requirements.txt requirements-dev.txt pytest.ini README.md DEPLOY.md .env.example .gitignore bot@ВАШ_IP:~/discord-acb/
 ```
 
@@ -115,7 +120,7 @@ chmod +x ~/discord-acb/deploy.sh
 База — один файл. Вместе с ним нужно забрать `-wal`, если он остался:
 
 ```
-PS> scp discord-acb\data\activity.db* bot@ВАШ_IP:~/discord-acb/data/
+PS> scp discord-activity-bot\data\activity.db* bot@ВАШ_IP:~/discord-acb/data/
 ```
 
 Каталог создайте заранее: `mkdir -p ~/discord-acb/data`.
