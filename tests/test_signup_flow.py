@@ -99,9 +99,9 @@ def bot(db):
     return SimpleNamespace(db=db, config=SimpleNamespace(timezone=ZONE))
 
 
-def interaction(db, user, channel, *, manage=False, message=None):
+def interaction(db, user, channel, *, manage=False, message=None, locale="ru"):
     return SimpleNamespace(
-        id=next(_ids), guild_id=GUILD, channel_id=channel.id, user=SimpleNamespace(id=user),
+        id=next(_ids), locale=discord.Locale(locale), guild_id=GUILD, channel_id=channel.id, user=SimpleNamespace(id=user),
         client=bot(db), response=Response(), followup=AsyncMock(), channel=channel, message=message,
         permissions=discord.Permissions(manage_guild=manage),
     )
@@ -128,7 +128,7 @@ def event_of(message):
     return int(re.search(r"#(\d+)", message.embed.footer.text)[1])
 
 
-async def press(db, user, message, action):
+async def press(db, user, message, action, locale="ru"):
     """Нажатие кнопки так, как его разбирает discord.py: по шаблону custom_id.
 
     Кнопку, которой на сообщении уже нет, нажимаем по её прежнему custom_id —
@@ -138,15 +138,15 @@ async def press(db, user, message, action):
     match = re.fullmatch(SignupButton.__discord_ui_compiled_template__, custom_id)
     assert match, custom_id
     button = await SignupButton.from_custom_id(None, None, match)
-    it = interaction(db, user, message.channel, message=message)
+    it = interaction(db, user, message.channel, message=message, locale=locale)
     await button.callback(it)
     return reply(it)
 
 
-async def command(db, name, user, channel, *, manage=True, **kwargs):
+async def command(db, name, user, channel, *, manage=True, locale="ru", **kwargs):
     cog = SignupCommands(bot(db))
     cmd = SignupCommands.signup.get_command(name)
-    it = interaction(db, user, channel, manage=manage)
+    it = interaction(db, user, channel, manage=manage, locale=locale)
     try:
         for check in cmd.checks:
             check(it)
@@ -172,7 +172,7 @@ async def test_full_event_flow_with_restart(tmp_path):
     _, text = await command(db, "create", ORG, channel, title="Турнир", places=2,
                             when="2027-01-30 19:00", duration=120, location="Ростов",
                             description="Найти и вывезти цель.")
-    assert text.startswith("Приглашение опубликовано")
+    assert text.startswith("Карточка опубликована")
     card_message = channel.last
     event = event_of(card_message)
     assert set(card_message.buttons) == {"join", "maybe", "no", "checkin", "status"}
@@ -237,19 +237,19 @@ async def test_full_event_flow_with_restart(tmp_path):
     assert ids(card_message.field("⏳ Резерв (1)")) == [C]
     assert card_message.field("Место") is None
     _, text = await command(db, "edit", ORG, channel, event=event)
-    assert text == "Укажите, что изменить."
+    assert text == "Укажите хотя бы одно поле, которое нужно изменить."
     _, text = await command(db, "edit", ORG, channel, event=event, when="завтра")
     assert "Введите дату и время" in text
 
     # Повторная публикация: новое сообщение становится главным.
     _, republished = await command(db, "publish", ORG, channel, event=event)
-    assert republished.startswith("Приглашение опубликовано")
+    assert republished.startswith("Карточка опубликована")
     fresh = channel.last
     assert fresh is not card_message and ids(fresh.field("✅ Идут")) == [B]
 
     # Закрытие: без подтверждения ничего не происходит.
     _, text = await command(db, "close", ORG, channel, event=event, confirm=False)
-    assert "подтвердите" in text
+    assert text.startswith("Подтвердите закрытие")
     _, closed = await command(db, "close", ORG, channel, event=event, confirm=True)
     assert "список участников удалён" in closed
     assert fresh.embed.title.startswith("🔒") and fresh.buttons == {}
@@ -266,7 +266,7 @@ async def test_full_event_flow_with_restart(tmp_path):
     _, text = await command(db, "teams", ORG, channel, event=event, count=2)
     assert text == "Ивент закрыт."
     _, listing = await command(db, "list", ORG, channel)
-    assert listing == "Пока пусто."
+    assert listing == "В этом канале нет открытых ивентов."
 
     for table in ("signup_entries", "signup_checkins", "signup_replies"):
         async with db.conn.execute(f"SELECT COUNT(*) FROM {table} WHERE event_id = ?", (event,)) as cur:
@@ -371,6 +371,42 @@ async def test_buttons_of_other_channel_do_not_leak(tmp_path):
         await command(db, "create", ORG, Channel(), title="Чужой", places=1)
         event = (await db.signups.listing(GUILD, CHANNEL))[0][0]
         _, text = await command(db, "roster", ORG, Channel(CHANNEL + 1), event=event)
-        assert "в этом канале нет" in text
+        assert text == "В этом канале нет ивента с таким номером."
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_card_language_follows_organizer_and_replies_follow_member(tmp_path):
+    db = await open_db(tmp_path / "activity.db")
+    try:
+        channel = Channel()
+        _, text = await command(db, "create", ORG, channel, locale="en-US", title="Raid", places=1,
+                                location="Rostov", when="2027-01-30 19:00")
+        assert text.startswith("Event card posted: ")
+        english = channel.last
+        assert [item.item.label for item in english.state["view"].children] == [
+            "Going", "Maybe", "Not going", "I'm here", "My spot"]
+        assert english.field("Time") and english.field("Location") == "Rostov"
+        assert english.embed.footer.text.startswith(f"Event #{event_of(english)}")
+
+        # Участник с русским клиентом получает ответ по-русски, карточка остаётся английской.
+        assert "место 1 из 1" in await press(db, A, english, "join")
+        assert ids(english.field("✅ Going (1/1)")) == [A]
+        assert "You're on the waitlist, number 1." in await press(db, B, english, "join", locale="en-GB")
+        assert ids(english.field("⏳ Waitlist (1)")) == [B]
+
+        # Явный выбор языка важнее языка клиента; ошибки — на языке того, кто вызвал.
+        await command(db, "create", ORG, channel, locale="en-US", title="Рейд", places=1,
+                      language=app_commands.Choice(name="Русский", value="ru"))
+        assert channel.last.field("✅ Идут (0/1)") == "—"
+        _, text = await command(db, "edit", ORG, channel, locale="en-US", event=event_of(english), when="tomorrow")
+        assert text.startswith("Enter a date and time like 2027-01-30 19:00.")
+        _, text = await command(db, "roster", STRANGER, channel, manage=False, locale="en-US", event=1)
+        assert text == "You need the Manage Server permission for this."
+        _, text = await command(db, "edit", ORG, channel, locale="en-US", event=event_of(english),
+                                language=app_commands.Choice(name="Русский", value="ru"))
+        assert text == f"Event #{event_of(english)} updated."
+        assert ids(english.field("✅ Идут (1/1)")) == [A]
     finally:
         await db.close()

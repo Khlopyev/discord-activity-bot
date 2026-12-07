@@ -10,6 +10,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 
+from ..i18n import LEGACY, UserError, t
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS signup_events (
@@ -26,7 +28,8 @@ CREATE TABLE IF NOT EXISTS signup_events (
     location TEXT,
     image TEXT,
     message_id INTEGER,
-    hidden INTEGER NOT NULL DEFAULT 0
+    hidden INTEGER NOT NULL DEFAULT 0,
+    lang TEXT
 );
 CREATE INDEX IF NOT EXISTS signup_channel ON signup_events(guild_id, channel_id, closed, id);
 CREATE TABLE IF NOT EXISTS signup_entries (
@@ -62,13 +65,15 @@ MIGRATIONS = {
     "image": "TEXT",
     "message_id": "INTEGER",
     "hidden": "INTEGER NOT NULL DEFAULT 1",
+    # NULL — ивент до двуязычной версии, его тексты русские.
+    "lang": "TEXT",
 }
 
 # Поля, которые организатор задаёт при создании и может менять потом.
-DETAILS = ("title", "capacity", "description", "starts_at", "duration", "location", "image", "hidden")
+DETAILS = ("title", "capacity", "description", "starts_at", "duration", "location", "image", "hidden", "lang")
 
 # Карточка — один embed, а у Discord лимит 6000 символов на embed целиком.
-LIMITS = {"title": 100, "description": 1500, "location": 200, "image": 40}
+LIMITS = {"title": 100, "description": 1500, "location": 200, "image": 40, "lang": 2}
 
 
 async def migrate(conn):
@@ -97,14 +102,16 @@ def clean_details(details):
             value = value.strip() or None
             limit = LIMITS.get(key, 200)
             if value is not None and len(value) > limit:
-                raise ValueError(f"Слишком длинное значение: не больше {limit} символов.")
+                raise UserError("signup.error.too_long", limit=limit)
         result[key] = value
     if "title" in result and not result["title"]:
-        raise ValueError("Введите название до 100 символов и от 1 до 100 мест.")
+        raise UserError("signup.error.input")
     if "capacity" in result and not 1 <= result["capacity"] <= 100:
-        raise ValueError("Введите название до 100 символов и от 1 до 100 мест.")
+        raise UserError("signup.error.input")
     if result.get("duration") is not None and not 1 <= result["duration"] <= 1440:
-        raise ValueError("Длительность — от 1 до 1440 минут.")
+        raise UserError("signup.error.duration")
+    if result.get("lang") not in (None, "ru", "en"):
+        raise ValueError(f"Неизвестный язык: {result['lang']}")
     if "hidden" in result:
         result["hidden"] = int(bool(result["hidden"]))
     return result
@@ -131,6 +138,7 @@ class Signup:
     image: str | None = None
     message_id: int | None = None
     hidden: bool = False
+    lang: str = LEGACY
 
     @property
     def main(self):
@@ -142,26 +150,23 @@ class Signup:
 
     def teams(self, count: int, ready_only: bool = True):
         if self.closed:
-            raise ValueError("Ивент закрыт.")
+            raise UserError("signup.error.event_closed")
         players = self.ready_users if ready_only else self.main
         if not 2 <= count <= len(players):
-            raise ValueError(f"Доступно игроков: {len(players)}. Для каждой команды нужен хотя бы один игрок.")
+            raise UserError("signup.error.players", count=len(players))
         # Стабильный порядок: повторный вызов для того же состава воспроизводим.
         order = sorted(players, key=lambda uid: sha256(f"{self.event_id}:{uid}".encode()).digest())
         return [order[i::count] for i in range(count)]
 
-    def position(self):
+    def position(self, lang=LEGACY):
         if self.place is None:
-            if self.answer == "maybe":
-                return "Вы ответили «возможно». Место за вами не закреплено."
-            if self.answer == "no":
-                return "Вы отметили, что не придёте."
-            return "Вы не записаны."
-        place = self.place
-        if place <= self.capacity:
-            ready = "Присутствие подтверждено." if self.checked_in else "Можно подтвердить присутствие."
-            return f"Вы в основном составе, место {place} из {self.capacity}. {ready}"
-        return f"Вы в резерве, номер в очереди: {place - self.capacity}."
+            return t(lang, {"maybe": "signup.position.maybe", "no": "signup.position.no"}.get(
+                self.answer, "signup.position.none"))
+        if self.place <= self.capacity:
+            ready = "signup.position.checked_in" if self.checked_in else "signup.position.can_check_in"
+            return (t(lang, "signup.position.main", place=self.place, capacity=self.capacity)
+                    + " " + t(lang, ready))
+        return t(lang, "signup.position.reserve", number=self.place - self.capacity)
 
 
 class Signups:
@@ -198,7 +203,7 @@ class Signups:
             ) as cursor:
                 row = await cursor.fetchone()
             if row is None:
-                raise ValueError("Не удалось создать запись в этом канале.")
+                raise UserError("signup.error.create_failed")
             return await self._state(guild, channel, row[0], roster=True)
 
     async def edit(self, guild, channel, event, **details):
@@ -206,7 +211,7 @@ class Signups:
         async with self.transaction():
             state = await self._state(guild, channel, event)
             if state.closed:
-                raise ValueError("Запись на этот ивент закрыта.")
+                raise UserError("signup.error.closed")
             if fields:
                 assignments = ", ".join(f"{name}=?" for name in fields)
                 await self.conn.execute(f"UPDATE signup_events SET {assignments} WHERE id=?",
@@ -226,13 +231,13 @@ class Signups:
                           (SELECT ticket FROM signup_entries WHERE event_id=e.id AND user_id=?)),
                       EXISTS (SELECT 1 FROM signup_checkins WHERE event_id=e.id AND user_id=?),
                       (SELECT answer FROM signup_replies WHERE event_id=e.id AND user_id=?),
-                      description,starts_at,duration,location,image,message_id,hidden
+                      description,starts_at,duration,location,image,message_id,hidden,lang
                FROM signup_events AS e WHERE guild_id=? AND channel_id=? AND id=?""",
             (user,user,user,guild,channel,event),
         ) as cursor:
             row = await cursor.fetchone()
         if row is None:
-            raise ValueError("Такого ивента в этом канале нет.")
+            raise UserError("signup.error.not_found")
         users = ready_users = maybe_users = no_users = ()
         if roster:
             async with self.conn.execute("SELECT s.user_id, c.user_id IS NOT NULL FROM signup_entries s "
@@ -249,7 +254,7 @@ class Signups:
             no_users = tuple(uid for uid, answer in replies if answer == "no")
         return Signup(event, row[0], row[1], bool(row[2]), row[3], row[4] or None, users, bool(row[5]),
                       ready_users, row[6], maybe_users, no_users,
-                      row[7], row[8], row[9], row[10], row[11], row[12], bool(row[13]))
+                      row[7], row[8], row[9], row[10], row[11], row[12], bool(row[13]), row[14] or LEGACY)
 
     async def update(self, guild, channel, event, user, action):
         if action == "roster":
@@ -262,7 +267,7 @@ class Signups:
         async with self.transaction():
             state = await self._state(guild,channel,event,user)
             if state.closed:
-                raise ValueError("Запись на этот ивент закрыта.")
+                raise UserError("signup.error.closed")
             if action == "join":
                 await self.conn.execute("DELETE FROM signup_replies WHERE event_id=? AND user_id=?", (event,user))
                 await self.conn.execute("INSERT INTO signup_entries(event_id,user_id) VALUES (?,?) "
@@ -281,9 +286,9 @@ class Signups:
                                             (event,user,action))
             elif action == "checkin":
                 if state.place is None:
-                    raise ValueError("Сначала запишитесь на ивент.")
+                    raise UserError("signup.error.join_first")
                 if state.place > state.capacity:
-                    raise ValueError("Вы в резерве. Подтвердить присутствие можно после перехода в основу.")
+                    raise UserError("signup.error.reserve_checkin")
                 await self.conn.execute("INSERT OR IGNORE INTO signup_checkins VALUES (?,?)", (event,user))
             elif action == "close":
                 await self.conn.execute("UPDATE signup_events SET closed=1 WHERE id=?", (event,))

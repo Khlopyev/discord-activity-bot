@@ -18,6 +18,7 @@ from .cogs.admin import Admin
 from .cogs.events import EventPlanner
 from .cogs.community import Community
 from .cogs.signups import SignupButton, SignupCommands
+from .i18n import Translator
 from .cogs.leaderboard import Leaderboard
 from .cogs.presence import PresenceTracker
 from .cogs.slash import SlashCommands
@@ -81,6 +82,7 @@ class ActivityBot(commands.Bot):
         self._stopping = False
 
     async def setup_hook(self) -> None:
+        await self.tree.set_translator(Translator())
         await self.db.connect()
         await self.settings.load()
         await self.add_cog(VoiceTracker(self))
