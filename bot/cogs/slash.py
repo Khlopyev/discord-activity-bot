@@ -55,6 +55,31 @@ class SlashCommands(commands.Cog):
         )
         await interaction.response.send_message(embed=embed)
 
+    @app_commands.command(name="season", description="Десятка лидеров сезона по опыту")
+    @app_commands.describe(previous="Показать итоги прошлого месяца")
+    @app_commands.guild_only()
+    async def season(self, interaction: discord.Interaction, previous: bool = False):
+        await interaction.response.defer()
+        await interaction.followup.send(embed=await self.stats.season_embed(interaction.guild, previous))
+
+    @app_commands.command(name="progress", description="Мой уровень, опыт и задания недели")
+    @app_commands.guild_only()
+    async def progress(self, interaction: discord.Interaction):
+        if self.bot.settings.is_opted_out(interaction.guild_id, interaction.user.id):
+            await interaction.response.send_message("Сбор отключён. Возобновить можно через /optin.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        embed = await self.stats.progress_embed(interaction.guild, interaction.user)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="trend", description="Сравнить активность за две недели")
+    @app_commands.describe(user="Участник, по умолчанию вы")
+    @app_commands.guild_only()
+    async def trend(self, interaction: discord.Interaction, user: discord.Member | None = None):
+        await interaction.response.defer()
+        embed = await self.stats.trend_embed(interaction.guild, user or interaction.user)
+        await interaction.followup.send(embed=embed)
+
     @app_commands.command(name="stats", description="Статистика активности участника")
     @app_commands.describe(user="Чью статистику показать", period="За какой период")
     @app_commands.choices(period=PERIOD_CHOICES)

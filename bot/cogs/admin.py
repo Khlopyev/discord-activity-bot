@@ -148,6 +148,11 @@ def _to_csv(rows) -> str:
     return text.getvalue()
 
 
+# Запись на ивенты участник делает сам, и к сбору статистики она не относится.
+SIGNUPS_NOTE = ("Записи на ивенты хранятся отдельно и этой настройкой не затрагиваются: "
+                "отменить запись можно кнопкой «Выйти» в приглашении.")
+
+
 class Admin(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -156,6 +161,23 @@ class Admin(commands.Cog):
         self.stats = bot.stats
 
     # --- приватность, доступно всем ---
+
+    @app_commands.command(name="privacy", description="Проверить сбор своей статистики на этом сервере")
+    @app_commands.guild_only()
+    async def privacy(self, interaction: discord.Interaction) -> None:
+        if self.settings.is_opted_out(interaction.guild_id, interaction.user.id):
+            status = "Сбор вашей статистики отключён. Возобновить его можно через /optin."
+        else:
+            metrics = ["время в голосовых каналах", "число сообщений"]
+            if self.bot.config.track_char_count:
+                metrics.append("число символов")
+            if self.bot.config.enable_presence_tracking:
+                metrics.append("активности Rich Presence")
+            status = ("На этом сервере включён учёт: " + ", ".join(metrics) + ".\n"
+                      "Текст сообщений не сохраняется. Отключить сбор и удалить свою "
+                      "статистику можно через /optout.")
+        status += "\n" + SIGNUPS_NOTE
+        await interaction.response.send_message(status, ephemeral=True)
 
     @app_commands.command(
         name="optout", description="Отказаться от сбора статистики и удалить свою историю"
@@ -167,6 +189,9 @@ class Admin(commands.Cog):
 
         await interaction.response.defer(ephemeral=True)
         await self.settings.set_optout(guild_id, user_id, True)
+        tracker = self.bot.get_cog("TextTracker")
+        if tracker is not None:
+            await tracker.discard_user(guild_id, user_id)
         # Закрываем то, что уже открыто, иначе фоновая задача досчитает время.
         await self._drop_open_sessions(interaction.user)
         removed = await self.db.purge_user(guild_id, user_id)
@@ -177,7 +202,8 @@ class Admin(commands.Cog):
         await interaction.followup.send(
             "Готово. Сбор данных о вас на этом сервере остановлен, "
             f"вся накопленная статистика удалена (записей: {removed}).\n"
-            "Вернуть историю нельзя. Возобновить сбор — командой `/optin`.",
+            "Вернуть историю нельзя. Возобновить сбор — командой `/optin`.\n"
+            + SIGNUPS_NOTE,
             ephemeral=True,
         )
 

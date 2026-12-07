@@ -40,6 +40,13 @@ class Leaderboard(commands.Cog):
         embed = await self.stats.leaderboard_embed(ctx.guild, metric_key, period_key, limit)
         await ctx.reply(embed=embed, mention_author=False)
 
+    @commands.command(name="trend", aliases=["динамика"])
+    @commands.guild_only()
+    async def trend(self, ctx: commands.Context, member: discord.Member | None = None):
+        """Активность за две недели. Примеры: `!trend`, `!trend @user`"""
+        embed = await self.stats.trend_embed(ctx.guild, member or ctx.author)
+        await ctx.reply(embed=embed, mention_author=False)
+
     @commands.command(name="stats", aliases=["me", "стата"])
     @commands.guild_only()
     async def stats_command(

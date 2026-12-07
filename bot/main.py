@@ -15,6 +15,9 @@ from .db import Database
 from .settings import SettingsStore
 from .stats import StatsService
 from .cogs.admin import Admin
+from .cogs.events import EventPlanner
+from .cogs.community import Community
+from .cogs.signups import SignupButton, SignupCommands
 from .cogs.leaderboard import Leaderboard
 from .cogs.presence import PresenceTracker
 from .cogs.slash import SlashCommands
@@ -54,10 +57,7 @@ def install_stop_handlers(loop: asyncio.AbstractEventLoop, on_stop) -> list[str]
 class ActivityBot(commands.Bot):
     def __init__(self, config: Config) -> None:
         intents = discord.Intents.default()
-        # GUILD_VOICE_STATES входит в Intents.default(); MESSAGE_CONTENT —
-        # привилегированный intent, нужен и для счётчика символов, и для
-        # текстовых команд (раздел 7 брифа).
-        intents.message_content = True
+        intents.message_content = config.needs_message_content
         if config.enable_presence_tracking:
             # Оба привилегированные. GUILD_PRESENCES даёт сами активности,
             # SERVER MEMBERS — кэш участников, без которого при старте бот
@@ -66,9 +66,11 @@ class ActivityBot(commands.Bot):
             intents.members = True
 
         super().__init__(
-            command_prefix=commands.when_mentioned_or(config.command_prefix),
+            command_prefix=(commands.when_mentioned_or(config.command_prefix)
+                            if config.enable_text_commands else ()),
             intents=intents,
-            help_command=commands.DefaultHelpCommand(no_category="Команды"),
+            help_command=(commands.DefaultHelpCommand(no_category="Команды")
+                          if config.enable_text_commands else None),
             allowed_mentions=discord.AllowedMentions.none(),
         )
         self.config = config
@@ -85,11 +87,20 @@ class ActivityBot(commands.Bot):
         await self.add_cog(TextTracker(self))
         if self.config.enable_presence_tracking:
             await self.add_cog(PresenceTracker(self))
-        await self.add_cog(Leaderboard(self))
+        if self.config.enable_text_commands:
+            await self.add_cog(Leaderboard(self))
         await self.add_cog(Summaries(self))
         if self.config.enable_slash_commands:
             await self.add_cog(SlashCommands(self))
             await self.add_cog(Admin(self))
+            await self.add_cog(EventPlanner(self))
+            await self.add_cog(Community(self))
+            self.add_dynamic_items(SignupButton)
+            await self.add_cog(SignupCommands(self))
+
+    async def process_commands(self, message: discord.Message) -> None:
+        if self.config.enable_text_commands:
+            await super().process_commands(message)
 
     async def on_ready(self) -> None:
         log.info("Вошли как %s (id=%s), серверов: %s",
@@ -197,14 +208,13 @@ def run() -> None:
     except KeyboardInterrupt:
         pass
     except discord.PrivilegedIntentsRequired:
-        needed = ["Message Content Intent"]
+        needed = ["Message Content Intent"] if config.needs_message_content else []
         if config.enable_presence_tracking:
             needed += ["Presence Intent", "Server Members Intent"]
         print(
             "Discord отклонил привилегированные intents.\n"
             "Включите в Developer Portal (Applications → ваш бот → Bot → "
-            "Privileged Gateway Intents):\n  - " + "\n  - ".join(needed) + "\n"
-            "Либо выключите трекинг игр: ENABLE_PRESENCE_TRACKING=false в .env.",
+            "Privileged Gateway Intents):\n  - " + "\n  - ".join(needed),
             file=sys.stderr,
         )
         raise SystemExit(1)
