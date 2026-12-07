@@ -184,7 +184,8 @@ class Signups:
                 raise
 
     async def create(self, guild, channel, request, title, capacity, **details):
-        fields = clean_details({"title": title, "capacity": capacity, **details})
+        # hidden всегда пишется явно: в мигрированной базе у колонки умолчание 1.
+        fields = clean_details({"title": title, "capacity": capacity, "hidden": False, **details})
         names = ", ".join(fields)
         marks = ", ".join("?" for _ in fields)
         async with self.transaction():
