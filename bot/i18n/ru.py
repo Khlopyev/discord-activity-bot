@@ -1,6 +1,27 @@
 """Русский каталог. Правила текста — в docs/LANGUAGE.md."""
 
 MESSAGES = {
+    "season.title": "Сезон {start:%m.%Y} · Топ-10",
+    "season.row": "**{place}.** <@{user}> · **{xp} XP** · ур. {level}",
+    "season.empty": "За этот месяц пока никто не набрал опыт.",
+    "season.footer": "За сутки: 2 XP за сообщение (до 60 XP) + 1 XP за минуту войса (до 60 XP).",
+    "progress.title": "Мой прогресс · сезон {start:%m.%Y}",
+    "progress.summary": "Уровень **{level}** · **{xp} XP** за месяц\nДо уровня {next_level}: **{remaining} XP**",
+    "progress.messages": "Сообщения",
+    "progress.minutes": "Минуты в войсе",
+    "progress.days": "Активные дни",
+    "progress.goals": "Задания недели · {start:%d.%m}–{end:%d.%m}",
+    "progress.footer": "Новые задания каждый понедельник · {tz}",
+    "progress.off": "Сбор отключён. Возобновить можно через /optin.",
+    "trend.title": "Динамика активности · {name}",
+    "trend.current": "Последние 7 дней · {start:%d.%m}–{end:%d.%m}",
+    "trend.previous": "Предыдущие 7 дней · {start:%d.%m}–{end:%d.%m}",
+    "trend.week": "Сообщений: **{messages}**\nВ войсе: **{voice}**\nАктивных дней: **{days} из 7**",
+    "trend.change": "Изменение за неделю",
+    "trend.delta": "Сообщения: **{messages:+d}** · Войс: **{voice}**",
+    "trend.empty": "За эти две недели у бота нет записей о сообщениях или войсе.",
+    "trend.footer": "Только завершённые сутки · {tz}",
+    "activity.error": "Не удалось получить статистику. Попробуйте позже.",
     # Время
     "time.error.format": "Введите дату и время в виде 2027-01-30 19:00. Можно добавить смещение, например +03:00.",
     "time.error.year": "Год должен быть от 2000 до 2099.",
@@ -86,6 +107,11 @@ MESSAGES = {
 
 # Описания слэш-команд: английская базовая строка → русская.
 COMMANDS = {
+    "Show the top 10 members by season XP": "Десятка лидеров сезона по опыту",
+    "Show last month’s results": "Показать итоги прошлого месяца",
+    "View your level, XP and weekly goals": "Мой уровень, опыт и задания недели",
+    "Compare activity over two weeks": "Сравнить активность за две недели",
+    "Member to compare (defaults to you)": "Участник, по умолчанию вы",
     "Event sign-ups in this channel": "Запись на ивенты в этом канале",
     "Open sign-ups and post the event card": "Открыть запись и опубликовать карточку ивента",
     "Event title": "Название ивента",
@@ -119,6 +145,8 @@ COMMANDS = {
 
 # Названия параметров слэш-команд. Только строчные буквы, цифры, _ и -.
 PARAMETERS = {
+    "previous": "прошлый_месяц",
+    "user": "участник",
     "title": "название",
     "places": "места",
     "when": "начало",

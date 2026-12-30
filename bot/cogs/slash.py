@@ -11,6 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from ..i18n import lang_of, t
 from ..stats import MAX_LIMIT, StatsService
 
 log = logging.getLogger(__name__)
@@ -55,29 +56,31 @@ class SlashCommands(commands.Cog):
         )
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="season", description="Десятка лидеров сезона по опыту")
-    @app_commands.describe(previous="Показать итоги прошлого месяца")
+    @app_commands.command(name="season", description="Show the top 10 members by season XP")
+    @app_commands.describe(previous="Show last month’s results")
     @app_commands.guild_only()
     async def season(self, interaction: discord.Interaction, previous: bool = False):
         await interaction.response.defer()
-        await interaction.followup.send(embed=await self.stats.season_embed(interaction.guild, previous))
+        embed = await self.stats.season_embed(interaction.guild, previous, lang=lang_of(interaction.locale))
+        await interaction.followup.send(embed=embed)
 
-    @app_commands.command(name="progress", description="Мой уровень, опыт и задания недели")
+    @app_commands.command(name="progress", description="View your level, XP and weekly goals")
     @app_commands.guild_only()
     async def progress(self, interaction: discord.Interaction):
+        lang = lang_of(interaction.locale)
         if self.bot.settings.is_opted_out(interaction.guild_id, interaction.user.id):
-            await interaction.response.send_message("Сбор отключён. Возобновить можно через /optin.", ephemeral=True)
+            await interaction.response.send_message(t(lang, "progress.off"), ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        embed = await self.stats.progress_embed(interaction.guild, interaction.user)
+        embed = await self.stats.progress_embed(interaction.guild, interaction.user, lang=lang)
         await interaction.followup.send(embed=embed, ephemeral=True)
 
-    @app_commands.command(name="trend", description="Сравнить активность за две недели")
-    @app_commands.describe(user="Участник, по умолчанию вы")
+    @app_commands.command(name="trend", description="Compare activity over two weeks")
+    @app_commands.describe(user="Member to compare (defaults to you)")
     @app_commands.guild_only()
     async def trend(self, interaction: discord.Interaction, user: discord.Member | None = None):
         await interaction.response.defer()
-        embed = await self.stats.trend_embed(interaction.guild, user or interaction.user)
+        embed = await self.stats.trend_embed(interaction.guild, user or interaction.user, lang=lang_of(interaction.locale))
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="stats", description="Статистика активности участника")
@@ -164,6 +167,8 @@ class SlashCommands(commands.Cog):
     ) -> None:
         log.exception("Ошибка слэш-команды", exc_info=error)
         message = "Что-то пошло не так, подробности в логах."
+        if interaction.command and interaction.command.name in {"trend", "season", "progress"}:
+            message = t(lang_of(interaction.locale), "activity.error")
         if interaction.response.is_done():
             await interaction.followup.send(message, ephemeral=True)
         else:

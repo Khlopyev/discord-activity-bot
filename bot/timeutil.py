@@ -119,19 +119,20 @@ def split_into_days(start: datetime, end: datetime, tz: ZoneInfo) -> list[tuple[
     return sorted(buckets.items())
 
 
-def format_duration(seconds: int) -> str:
+def format_duration(seconds: int, *, lang: str = "ru") -> str:
     """Человекочитаемая длительность: '3д 4ч 05м', '4ч 05м', '12м', '45с'."""
     seconds = max(0, int(seconds))
     days, rem = divmod(seconds, 86400)
     hours, rem = divmod(rem, 3600)
     minutes, secs = divmod(rem, 60)
+    d, h, m, sec = ("d", "h", "m", "s") if lang == "en" else ("д", "ч", "м", "с")
     if days:
-        return f"{days}д {hours}ч {minutes:02d}м"
+        return f"{days}{d} {hours}{h} {minutes:02d}{m}"
     if hours:
-        return f"{hours}ч {minutes:02d}м"
+        return f"{hours}{h} {minutes:02d}{m}"
     if minutes:
-        return f"{minutes}м"
-    return f"{secs}с"
+        return f"{minutes}{m}"
+    return f"{secs}{sec}"
 
 
 def format_hour_range(hour: int) -> str:

@@ -1,6 +1,27 @@
 """English catalog. Text rules are in docs/LANGUAGE.md."""
 
 MESSAGES = {
+    "season.title": "Season {start:%Y-%m} · Top 10",
+    "season.row": "**{place}.** <@{user}> · **{xp} XP** · Lv. {level}",
+    "season.empty": "No XP recorded for this month.",
+    "season.footer": "Daily XP: 2 per message and 1 per voice minute, up to 60 XP from each.",
+    "progress.title": "My progress · Season {start:%Y-%m}",
+    "progress.summary": "Level **{level}** · **{xp} XP** this month\n**{remaining} XP** to level {next_level}",
+    "progress.messages": "Messages",
+    "progress.minutes": "Voice minutes",
+    "progress.days": "Active days",
+    "progress.goals": "Weekly goals · {start:%Y-%m-%d}–{end:%Y-%m-%d}",
+    "progress.footer": "Goals reset every Monday · {tz}",
+    "progress.off": "Activity tracking is off. Use /optin to resume.",
+    "trend.title": "Activity trend · {name}",
+    "trend.current": "Last 7 days · {start:%Y-%m-%d}–{end:%Y-%m-%d}",
+    "trend.previous": "Previous 7 days · {start:%Y-%m-%d}–{end:%Y-%m-%d}",
+    "trend.week": "Messages: **{messages}**\nVoice: **{voice}**\nActive days: **{days} of 7**",
+    "trend.change": "Week-over-week change",
+    "trend.delta": "Messages: **{messages:+d}** · Voice: **{voice}**",
+    "trend.empty": "No messages or voice activity recorded in these two weeks.",
+    "trend.footer": "Completed days only · {tz}",
+    "activity.error": "Could not load the activity report. Try again later.",
     # Time
     "time.error.format": "Enter a date and time like 2027-01-30 19:00. You can add an offset, such as +03:00.",
     "time.error.year": "The year must be between 2000 and 2099.",
