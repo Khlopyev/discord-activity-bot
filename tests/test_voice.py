@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import fields
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -220,7 +220,11 @@ class FakeResponse:
     def __init__(self):
         self.messages = []
 
-    async def send_message(self, content, **kwargs):
+    async def defer(self, **kwargs):
+        self.deferred = True
+
+    async def send(self, content, **kwargs):
+        assert self.deferred
         self.messages.append(content)
 
 
@@ -229,6 +233,7 @@ class FakeInteraction:
         self.guild = guild
         self.user = FakeAdminUser()
         self.response = FakeResponse()
+        self.followup = self.response
 
 
 class FakeAdminBot:

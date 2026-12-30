@@ -214,3 +214,13 @@ async def test_rejoining_a_guild_restores_its_exclusions(tmp_path):
         assert is_tracked_channel(channel, bot.config, bot.settings) is False
     finally:
         await bot.db.close()
+
+
+@pytest.mark.asyncio
+async def test_parallel_exclusions_do_not_overwrite_each_other(store):
+    import asyncio
+
+    await asyncio.gather(*(store.exclude_channel(GUILD, channel) for channel in range(10, 20)))
+    assert store.excluded_channels(GUILD) == set(range(10, 20))
+    await asyncio.gather(*(store.include_channel(GUILD, channel) for channel in range(10, 15)))
+    assert store.excluded_channels(GUILD) == set(range(15, 20))

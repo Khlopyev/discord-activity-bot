@@ -117,8 +117,11 @@ class StatsService:
         hit = self._cache.get(key)
         if hit is not None and hit[0] > now:
             return hit[1]
+        # invalidate() заменяет словарь. Запрос, начатый до удаления, не
+        # должен записать устаревшие данные в новый кэш после /optout.
+        cache = self._cache
         value = await factory()
-        if self.config.leaderboard_cache_ttl > 0:
+        if cache is self._cache and self.config.leaderboard_cache_ttl > 0:
             self._cache[key] = (now + self.config.leaderboard_cache_ttl, value)
         return value
 

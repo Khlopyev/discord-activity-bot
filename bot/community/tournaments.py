@@ -57,7 +57,10 @@ def tournament(action, raw, size=2, rng=None, *, lang=LEGACY):
             t(lang, "draw.review", reviewer=name, player=names[(i + 1) % n]) for i, name in enumerate(names)
         )
     elif action == "pairs":
-        groups = [names[i : i + 2] for i in range(0, n, 2)]
+        pairs = [f"{i // 2 + 1}. {names[i]}, {names[i+1]}" for i in range(0, n-1, 2)]
+        if n % 2:
+            pairs.append(t(lang, "draw.unpaired", name=names[-1]))
+        return "\n".join(pairs)
     elif action == "draft":
         if size == n:
             raise UserError("draw.error.draft")

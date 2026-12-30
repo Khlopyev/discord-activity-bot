@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import logging
 from datetime import timedelta
 
@@ -78,14 +79,14 @@ class PresenceTracker(commands.Cog):
 
     async def apply_activity(self, member: discord.Member) -> None:
         """Привести хранимую сессию к текущей активности участника."""
-        if is_tracked_user(member.guild.id, member, self.settings):
-            desired = tracked_activity(member, self.config.tracked_activity_types)
-        else:
-            # Отказ от трекинга закрывает уже открытую игровую сессию.
-            desired = None
         key = (member.guild.id, member.id)
 
         async with self._lock:
+            if is_tracked_user(member.guild.id, member, self.settings):
+                desired = tracked_activity(member, self.config.tracked_activity_types)
+            else:
+                # Отказ от трекинга закрывает уже открытую игровую сессию.
+                desired = None
             current = self._sessions.get(key)
             current_state = (
                 (current.activity_type, current.activity_name) if current else None
@@ -112,6 +113,19 @@ class PresenceTracker(commands.Cog):
                 await self.db.upsert_users([(member.id, str(member), False)])
 
     # --- синхронизация после старта ---
+
+    @asynccontextmanager
+    async def reset_scope(self, guild_id, user_id, restart_at):
+        """Не даём фоновому начислению пересечь границу сброса."""
+        async with self._lock:
+            yield
+            for key, session in list(self._sessions.items()):
+                if key[0] != guild_id or (user_id is not None and key[1] != user_id):
+                    continue
+                if restart_at is None:
+                    del self._sessions[key]
+                else:
+                    session.started_at = session.credited_until = restart_at
 
     async def reconcile(self) -> None:
         await self.settings.prime([guild.id for guild in self.bot.guilds])

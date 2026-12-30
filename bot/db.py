@@ -24,8 +24,8 @@ SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 # Метрики лидерборда -> выражение сортировки. Белый список: значение
 # подставляется в SQL напрямую, поэтому оно не должно приходить от пользователя.
 METRIC_ORDER = {
-    "voice": "voice_seconds",
-    "text": "message_count",
+    "voice": "SUM(s.voice_seconds)",
+    "text": "SUM(s.message_count)",
     "combined": "combined_score",
 }
 
@@ -270,47 +270,54 @@ class Database:
             await self.conn.commit()
 
     async def purge_user(self, guild_id: int, user_id: int) -> int:
-        """Удалить всю статистику участника на сервере. Возвращает число строк."""
-        tables = (
-            "daily_activity_summary",
-            "message_events_daily",
-            "voice_events_daily",
-            "game_events_daily",
-            "user_heatmap",
-            "voice_sessions",
-            "presence_sessions",
-        )
-        removed = 0
-        async with self._lock:
-            for table in tables:
-                cursor = await self.conn.execute(
-                    f"DELETE FROM {table} WHERE guild_id = ? AND user_id = ?",
-                    (guild_id, user_id),
-                )
-                removed += cursor.rowcount or 0
-            await self.conn.commit()
-        return removed
+        return await self.clear_activity(guild_id, user_id)
 
     async def purge_guild(self, guild_id: int) -> int:
-        """Полный сброс статистики сервера. Настройки и отказы сохраняются."""
-        tables = (
-            "daily_activity_summary",
-            "message_events_daily",
-            "voice_events_daily",
-            "game_events_daily",
-            "activity_heatmap",
-            "user_heatmap",
-            "voice_sessions",
-            "presence_sessions",
-        )
+        return await self.clear_activity(guild_id, None)
+
+    async def clear_activity(
+        self, guild_id: int, user_id: int | None, *, restart_at: datetime | None = None, opt_out: bool = False
+    ) -> int:
+        """Сброс одной гильдии или участника за одну транзакцию.
+
+        При сбросе администратором открытые сессии отсчитываются заново.
+        При отказе от сбора удаляются и они. Общая карта анонимна.
+        """
+        where = "guild_id = ?"
+        args = (guild_id,)
+        if user_id is not None:
+            where += " AND user_id = ?"
+            args += (user_id,)
         removed = 0
         async with self._lock:
-            for table in tables:
-                cursor = await self.conn.execute(
-                    f"DELETE FROM {table} WHERE guild_id = ?", (guild_id,)
-                )
-                removed += cursor.rowcount or 0
-            await self.conn.commit()
+            try:
+                if opt_out:
+                    if user_id is None or restart_at is not None:
+                        raise ValueError("Opt-out requires one user and stopped sessions")
+                    await self.conn.execute(
+                        "INSERT OR IGNORE INTO optouts (guild_id, user_id, created_at) VALUES (?, ?, ?)",
+                        (guild_id, user_id, to_iso(utcnow())),
+                    )
+                for table in EXPORTABLE_TABLES:
+                    if user_id is not None and table == "activity_heatmap":
+                        continue
+                    cursor = await self.conn.execute(f"DELETE FROM {table} WHERE {where}", args)
+                    removed += cursor.rowcount
+                for table, start in (("voice_sessions", "joined_at"), ("presence_sessions", "started_at")):
+                    closed = ""
+                    if restart_at is not None:
+                        closed = " AND is_open = 0"
+                        stamp = to_iso(restart_at)
+                        await self.conn.execute(
+                            f"UPDATE {table} SET {start}=?, credited_until=?, duration_seconds=0 "
+                            f"WHERE {where} AND is_open = 1", (stamp, stamp, *args)
+                        )
+                    cursor = await self.conn.execute(f"DELETE FROM {table} WHERE {where}{closed}", args)
+                    removed += cursor.rowcount
+                await self.conn.commit()
+            except BaseException:
+                await self.conn.rollback()
+                raise
         return removed
 
     async def stream_export_rows(
@@ -700,8 +707,8 @@ class Database:
             LEFT JOIN users u ON u.user_id = g.user_id
             WHERE g.guild_id = ? AND COALESCE(u.is_bot, 0) = 0{clause}
             GROUP BY g.activity_name
-            HAVING seconds > 0
-            ORDER BY seconds DESC
+            HAVING SUM(g.seconds) > 0
+            ORDER BY seconds DESC, g.activity_name
             LIMIT ?
             """,
             (guild_id, *extra, limit),
@@ -722,8 +729,8 @@ class Database:
             FROM game_events_daily g
             WHERE g.guild_id = ? AND g.user_id = ?{clause}
             GROUP BY g.activity_name
-            HAVING seconds > 0
-            ORDER BY seconds DESC
+            HAVING SUM(g.seconds) > 0
+            ORDER BY seconds DESC, g.activity_name
             LIMIT 1
             """,
             (guild_id, user_id, *extra),
@@ -792,8 +799,9 @@ class Database:
 
     # --- выборки ---
 
-    async def community_board(self, action, guild, task, value, priority, request_id):
-        sql, params = board.board_query(action, guild, task, value, priority, request_id)
+    async def community_board(self, action, guild, task, value, priority, request_id, *, page=1):
+        sql, params = board.board_query(action, guild, task, value, priority, request_id,
+                                        page=page, page_size=board.PAGE_SIZE, lookahead=True)
         async with self._lock:
             try:
                 async with self.conn.execute(sql, params) as cursor:
@@ -963,8 +971,8 @@ class Database:
             FROM voice_events_daily v
             WHERE v.guild_id = ? AND v.user_id = ?{clause}
             GROUP BY v.channel_id
-            HAVING voice_seconds > 0
-            ORDER BY voice_seconds DESC
+            HAVING SUM(v.voice_seconds) > 0
+            ORDER BY voice_seconds DESC, v.channel_id
             LIMIT 1
             """,
             (guild_id, user_id, *extra),
@@ -1011,8 +1019,8 @@ class Database:
             LEFT JOIN users u ON u.user_id = v.user_id
             WHERE v.guild_id = ? AND COALESCE(u.is_bot, 0) = 0{clause}
             GROUP BY v.channel_id
-            HAVING voice_seconds > 0
-            ORDER BY voice_seconds DESC
+            HAVING SUM(v.voice_seconds) > 0
+            ORDER BY voice_seconds DESC, v.channel_id
             LIMIT ?
             """,
             (guild_id, *extra, limit),
@@ -1031,8 +1039,8 @@ class Database:
             LEFT JOIN users u ON u.user_id = m.user_id
             WHERE m.guild_id = ? AND COALESCE(u.is_bot, 0) = 0{clause}
             GROUP BY m.channel_id
-            HAVING message_count > 0
-            ORDER BY message_count DESC
+            HAVING SUM(m.message_count) > 0
+            ORDER BY message_count DESC, m.channel_id
             LIMIT ?
             """,
             (guild_id, *extra, limit),

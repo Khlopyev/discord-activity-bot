@@ -33,9 +33,10 @@ def localize(wall, zone):
 def parse_moment(raw, zone):
     """«2027-01-30 19:00» в зоне сервера или со смещением → момент в UTC."""
     try:
+        raw = raw.strip()
         if not ("T" in raw or " " in raw):
             raise ValueError
-        local = datetime.fromisoformat(raw.strip())
+        local = datetime.fromisoformat(raw)
     except ValueError as exc:
         raise UserError("time.error.format") from exc
     if not 2000 <= local.year <= 2099:
@@ -75,7 +76,7 @@ def timetable(action, raw, zone, minutes=60, parts=4, pause=5, *, lang=LEGACY):
         from zoneinfo import ZoneInfo
 
         return "\n".join(
-            f"{z}: {start.astimezone(ZoneInfo(z)):%d.%m %H:%M %Z}"
+            f"{z}: {start.astimezone(zone if z == str(zone) else ZoneInfo(z)):%Y-%m-%d %H:%M %Z}"
             for z in dict.fromkeys(
                 (str(zone), "Europe/Moscow", "Europe/London", "America/New_York", "Asia/Tokyo")
             )

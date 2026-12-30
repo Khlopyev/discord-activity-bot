@@ -14,6 +14,7 @@ import io
 import json
 import logging
 import zipfile
+from contextlib import AsyncExitStack
 
 import discord
 from discord import app_commands
@@ -22,6 +23,7 @@ from discord.ext import commands
 from .localized import LocalizedCog
 from ..i18n import interaction_lang, t
 from ..db import EXPORTABLE_TABLES
+from ..timeutil import utcnow
 from ..settings import EXCLUDED_CHANNELS, SERVER_LANGUAGE, SUMMARY_CHANNEL, SUMMARY_MONTHLY, SUMMARY_WEEKLY
 
 log = logging.getLogger(__name__)
@@ -156,6 +158,7 @@ class Admin(LocalizedCog):
         self.db = bot.db
         self.settings = bot.settings
         self.stats = bot.stats
+        self._privacy_lock = asyncio.Lock()
 
     # --- приватность, доступно всем ---
 
@@ -185,16 +188,8 @@ class Admin(LocalizedCog):
         user_id = interaction.user.id
 
         await interaction.response.defer(ephemeral=True)
-        await self.settings.set_optout(guild_id, user_id, True)
-        tracker = self.bot.get_cog("TextTracker")
-        if tracker is not None:
-            await tracker.discard_user(guild_id, user_id)
-        # Закрываем то, что уже открыто, иначе фоновая задача досчитает время.
-        await self._drop_open_sessions(interaction.user)
-        removed = await self.db.purge_user(guild_id, user_id)
-        # Иначе лидерборд ещё LEADERBOARD_CACHE_TTL секунд показывает того,
-        # кому только что ответили, что его данные удалены.
-        self.stats.invalidate(guild_id)
+        async with self._privacy_lock:
+            removed = await self._clear_activity(guild_id, user_id, stop=True)
 
         await interaction.followup.send(
             t(lang, "privacy.deleted", removed=removed)
@@ -207,17 +202,21 @@ class Admin(LocalizedCog):
     async def optin(self, interaction: discord.Interaction) -> None:
         lang = interaction_lang(interaction)
         guild_id = interaction.guild.id
-        if not self.settings.is_opted_out(guild_id, interaction.user.id):
-            await interaction.response.send_message(
-                t(lang, "privacy.already"), ephemeral=True
-            )
-            return
-
-        await self.settings.set_optout(guild_id, interaction.user.id, False)
-        await interaction.response.send_message(
-            t(lang, "privacy.resumed"),
-            ephemeral=True,
-        )
+        await interaction.response.defer(ephemeral=True)
+        async with self._privacy_lock:
+            if not self.settings.is_opted_out(guild_id, interaction.user.id):
+                await interaction.followup.send(t(lang, "privacy.already"), ephemeral=True)
+                return
+            await self.settings.set_optout(guild_id, interaction.user.id, False)
+            # Участник мог всё это время оставаться в канале или игре.
+            member = interaction.guild.get_member(interaction.user.id) or interaction.user
+            voice = self.bot.get_cog("VoiceTracker")
+            if voice is not None:
+                await voice.apply_state(member, member.voice)
+            presence = self.bot.get_cog("PresenceTracker")
+            if presence is not None:
+                await presence.apply_activity(member)
+        await interaction.followup.send(t(lang, "privacy.resumed"), ephemeral=True)
 
     async def _resync_voice(self, guild: discord.Guild) -> None:
         """Привести открытые голосовые сессии в соответствие с исключениями."""
@@ -225,13 +224,24 @@ class Admin(LocalizedCog):
         if voice is not None:
             await voice.resync_guild(guild)
 
-    async def _drop_open_sessions(self, member: discord.abc.User) -> None:
-        voice = self.bot.get_cog("VoiceTracker")
-        if voice is not None and isinstance(member, discord.Member):
-            await voice.apply_state(member, None)
-        presence = self.bot.get_cog("PresenceTracker")
-        if presence is not None and isinstance(member, discord.Member):
-            await presence.apply_activity(member)
+    async def _clear_activity(self, guild_id, user_id, *, stop=False):
+        # Один порядок блокировок для /optout и обеих разновидностей сброса.
+        # Меняем состояние трекеров только после успешного коммита SQLite.
+        async with AsyncExitStack() as stack:
+            text = self.bot.get_cog("TextTracker")
+            if text is not None:
+                await stack.enter_async_context(text.reset_scope(guild_id, user_id))
+            restart_at = None if stop else utcnow()
+            for name in ("VoiceTracker", "PresenceTracker"):
+                tracker = self.bot.get_cog(name)
+                if tracker is not None:
+                    await stack.enter_async_context(tracker.reset_scope(guild_id, user_id, restart_at))
+            if stop:
+                removed = await self.settings.opt_out_and_purge(guild_id, user_id)
+            else:
+                removed = await self.db.clear_activity(guild_id, user_id, restart_at=restart_at)
+            self.stats.invalidate(guild_id)
+            return removed
 
     # --- админ-группа ---
 
@@ -252,17 +262,18 @@ class Admin(LocalizedCog):
         lang = interaction_lang(interaction)
         if not await self._ensure_admin(interaction):
             return
+        await interaction.response.defer(ephemeral=True)
         added = await self.settings.exclude_channel(interaction.guild.id, channel.id)
         if added:
             # Тот, кто уже сидит в канале, иначе продолжит копить время:
             # фоновое начисление канал у открытых сессий не перепроверяет.
             await self._resync_voice(interaction.guild)
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t(lang, "admin.exclude", channel=channel.mention),
                 ephemeral=True,
             )
         else:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 t(lang, "admin.excluded", channel=channel.mention), ephemeral=True
             )
 
@@ -276,17 +287,26 @@ class Admin(LocalizedCog):
         lang = interaction_lang(interaction)
         if not await self._ensure_admin(interaction):
             return
+        await interaction.response.defer(ephemeral=True)
         removed = await self.settings.include_channel(interaction.guild.id, channel.id)
         if removed:
             # Симметрично: тем, кто уже в канале, учёт должен начаться сразу,
             # а не со следующего их захода.
             await self._resync_voice(interaction.guild)
+        guild = interaction.guild
+        fixed = channel.id in self.bot.config.excluded_channel_ids or (
+            self.bot.config.exclude_afk_channel and guild.afk_channel is not None
+            and channel.id == guild.afk_channel.id
+        )
+        if fixed:
+            await interaction.followup.send(t(lang, "admin.fixed", channel=channel.mention), ephemeral=True)
+            return
         message = (
             t(lang, "admin.include", channel=channel.mention)
             if removed
             else t(lang, "admin.included", channel=channel.mention)
         )
-        await interaction.response.send_message(message, ephemeral=True)
+        await interaction.followup.send(message, ephemeral=True)
 
     @admin.command(name="exclusions", description="List excluded channels")
     async def exclusions(self, interaction: discord.Interaction) -> None:
@@ -305,9 +325,14 @@ class Admin(LocalizedCog):
         for channel_id in ids:
             lines.append(t(lang, "admin.manual", channel=channel_id))
 
-        await interaction.response.send_message(
-            "\n".join(lines) if lines else t(lang, "admin.empty"), ephemeral=True
-        )
+        body = "\n".join(lines) or t(lang, "admin.empty")
+        if len(body.encode("utf-16-le")) // 2 > 2000:
+            await interaction.response.send_message(
+                t(lang, "admin.file"), ephemeral=True,
+                file=discord.File(io.BytesIO(body.encode()), filename="exclusions.txt"),
+            )
+            return
+        await interaction.response.send_message(body, ephemeral=True)
 
     @admin.command(name="reset-stats", description="Reset activity for the server or one member")
     @app_commands.describe(
@@ -330,21 +355,9 @@ class Admin(LocalizedCog):
             return
 
         await interaction.response.defer(ephemeral=True)
-        if user is not None:
-            await self._drop_open_sessions(user)
-            removed = await self.db.purge_user(interaction.guild.id, user.id)
-            target = user.display_name
-        else:
-            removed = await self.db.purge_guild(interaction.guild.id)
-            target = t(lang, "admin.server")
-            # Открытые сессии переоткроются на следующем on_ready; чтобы не
-            # дописать время в только что очищенные таблицы, сбрасываем их сразу.
-            for cog_name in ("VoiceTracker", "PresenceTracker"):
-                cog = self.bot.get_cog(cog_name)
-                if cog is not None:
-                    await cog.reconcile()
-
-        self.stats.invalidate(interaction.guild.id)
+        target = user.display_name if user is not None else t(lang, "admin.server")
+        async with self._privacy_lock:
+            removed = await self._clear_activity(interaction.guild.id, user.id if user is not None else None)
 
         await interaction.followup.send(
             t(lang, "admin.reset", target=target, removed=removed), ephemeral=True
@@ -401,7 +414,10 @@ class Admin(LocalizedCog):
                 total += len(rows)
                 if size > MAX_UPLOAD_BYTES:
                     raise ExportTooLarge(total)
-        return await asyncio.to_thread(export.finish), total
+        blob = await asyncio.to_thread(export.finish)
+        if len(blob) > MAX_UPLOAD_BYTES:
+            raise ExportTooLarge(total)
+        return blob, total
 
     @admin.command(name="language", description="Set the language for text commands and automatic summaries")
     @app_commands.describe(language="Server language")
@@ -435,9 +451,10 @@ class Admin(LocalizedCog):
         if not await self._ensure_admin(interaction):
             return
 
-        if channel is None:
+        if channel is None or not (weekly or monthly):
             await self.settings.update(interaction.guild.id, {SUMMARY_CHANNEL: None})
-            await interaction.response.send_message(t(lang, "admin.disabled"), ephemeral=True)
+            key = "admin.disabled" if channel is None else "admin.schedule_off"
+            await interaction.response.send_message(t(lang, key), ephemeral=True)
             return
 
         permissions = channel.permissions_for(interaction.guild.me)
@@ -454,7 +471,7 @@ class Admin(LocalizedCog):
         )
         kinds = [k for k, on in ((t(lang, "admin.weekly"), weekly), (t(lang, "admin.monthly"), monthly)) if on]
         await interaction.response.send_message(
-            t(lang, "admin.destination", channel=channel.mention, kinds=", ".join(kinds) if kinds else t(lang, "admin.none")),
+            t(lang, "admin.destination", channel=channel.mention, kinds=", ".join(kinds)),
             ephemeral=True,
         )
 

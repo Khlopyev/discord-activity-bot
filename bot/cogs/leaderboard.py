@@ -11,7 +11,7 @@ from discord.ext import commands
 
 from ..i18n import LEGACY, t
 from ..settings import server_language
-from ..stats import StatsService, UnknownArgument, resolve_metric, resolve_period
+from ..stats import MAX_LIMIT, StatsService, UnknownArgument, resolve_metric, resolve_period
 
 
 async def text_language(ctx: commands.Context) -> str:
@@ -48,7 +48,7 @@ class Leaderboard(commands.Cog):
         self.bot = bot
         self.stats: StatsService = bot.stats
 
-    @commands.command(name="top", aliases=["leaderboard", "лидеры"])
+    @commands.command(ignore_extra=False, name="top", aliases=["leaderboard", "лидеры"])
     @commands.guild_only()
     async def top(
         self,
@@ -69,10 +69,13 @@ class Leaderboard(commands.Cog):
             await ctx.reply(t(lang, "text.args", reason=exc), mention_author=False)
             return
 
+        if not 1 <= limit <= MAX_LIMIT:
+            await ctx.reply(t(lang, "text.limit"), mention_author=False)
+            return
         embed = await self.stats.leaderboard_embed(ctx.guild, metric_key, period_key, limit, lang=lang)
         await ctx.reply(embed=embed, mention_author=False)
 
-    @commands.command(name="trend", aliases=["динамика"])
+    @commands.command(ignore_extra=False, name="trend", aliases=["динамика"])
     @commands.guild_only()
     async def trend(self, ctx: commands.Context, member: discord.Member | None = None):
         """Активность за две недели. Примеры: `!trend`, `!trend @user`"""
@@ -80,7 +83,7 @@ class Leaderboard(commands.Cog):
         embed = await self.stats.trend_embed(ctx.guild, member or ctx.author, lang=lang)
         await ctx.reply(embed=embed, mention_author=False)
 
-    @commands.command(name="stats", aliases=["me", "стата"])
+    @commands.command(ignore_extra=False, name="stats", aliases=["me", "стата"])
     @commands.guild_only()
     async def stats_command(
         self,
@@ -99,7 +102,7 @@ class Leaderboard(commands.Cog):
         embed = await self.stats.user_embed(ctx.guild, member or ctx.author, period_key, lang=lang)
         await ctx.reply(embed=embed, mention_author=False)
 
-    @commands.command(name="heatmap", aliases=["карта"])
+    @commands.command(ignore_extra=False, name="heatmap", aliases=["карта"])
     @commands.guild_only()
     async def heatmap(
         self, ctx: commands.Context, member: discord.Member | None = None
@@ -113,7 +116,7 @@ class Leaderboard(commands.Cog):
             return
         await ctx.reply(file=image, mention_author=False)
 
-    @commands.command(name="games", aliases=["игры"])
+    @commands.command(ignore_extra=False, name="games", aliases=["игры"])
     @commands.guild_only()
     async def games(self, ctx: commands.Context, period: str = "all", limit: int = 10) -> None:
         """Топ игр на сервере. Примеры: `!games`, `!games week`"""
@@ -124,10 +127,13 @@ class Leaderboard(commands.Cog):
             await ctx.reply(t(lang, "text.args", reason=exc), mention_author=False)
             return
 
+        if not 1 <= limit <= MAX_LIMIT:
+            await ctx.reply(t(lang, "text.limit"), mention_author=False)
+            return
         embed = await self.stats.games_embed(ctx.guild, period_key, limit, lang=lang)
         await ctx.reply(embed=embed, mention_author=False)
 
-    @commands.command(name="profile", aliases=["card", "профиль"])
+    @commands.command(ignore_extra=False, name="profile", aliases=["card", "профиль"])
     @commands.guild_only()
     async def profile(
         self, ctx: commands.Context, member: discord.Member | None = None
@@ -138,7 +144,7 @@ class Leaderboard(commands.Cog):
             card = await self.stats.profile_card(ctx.guild, member or ctx.author, lang=lang)
         await ctx.reply(file=card, mention_author=False)
 
-    @commands.command(name="serverstats", aliases=["сервер"])
+    @commands.command(ignore_extra=False, name="serverstats", aliases=["сервер"])
     @commands.guild_only()
     async def serverstats(self, ctx: commands.Context, period: str = "all") -> None:
         """Сводка по серверу. Примеры: `!serverstats`, `!serverstats week`"""

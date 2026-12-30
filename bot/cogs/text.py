@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import logging
 
 import discord
@@ -75,6 +76,8 @@ class TextTracker(commands.Cog):
             # Участник мог вызвать /optout, пока обработчик ждал настроек или блокировки.
             if not is_tracked_user(message.guild.id, message.author, self.settings):
                 return
+            if not is_tracked_channel(message.channel, self.config, self.settings):
+                return
             entry = self._buffer.get(key)
             if entry is None:
                 self._buffer[key] = [1, chars]
@@ -97,13 +100,22 @@ class TextTracker(commands.Cog):
             await self._flush_buffer()
 
     async def discard_user(self, guild_id: int, user_id: int) -> None:
-        # Дождаться и текущей записи, и возможного возврата строк после ошибки.
+        async with self.reset_scope(guild_id, user_id):
+            pass
+
+    @asynccontextmanager
+    async def reset_scope(self, guild_id: int, user_id: int | None):
+        """Дождаться текущей записи и убрать буфер только после успешного сброса."""
         async with self._flush_lock, self._lock:
-            key = (guild_id, user_id)
-            self._buffer = {k: v for k, v in self._buffer.items() if k[:2] != key}
-            self._heat = {k: v for k, v in self._heat.items() if k[:2] != key}
-            if not any(k[1] == user_id for k in self._buffer):
-                self._users.pop(user_id, None)
+            yield
+
+            def keep(key):
+                return key[0] != guild_id or (user_id is not None and key[1] != user_id)
+
+            self._buffer = {k: v for k, v in self._buffer.items() if keep(k)}
+            self._heat = {k: v for k, v in self._heat.items() if keep(k)}
+            remaining = {k[1] for k in self._buffer}
+            self._users = {uid: name for uid, name in self._users.items() if uid in remaining}
 
     async def _flush_buffer(self) -> None:
         async with self._lock:

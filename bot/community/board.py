@@ -8,6 +8,8 @@ OPTIONS = {
     "done": "board.option.done", "reopen": "board.option.reopen", "archive": "board.option.archive",
     "search": "board.option.search", "history": "board.option.history", "overview": "board.option.overview",
 }
+PAGED = {"list", "search", "history"}
+PAGE_SIZE = 10
 READ = {"list","show","search","history","overview"}
 
 SCHEMA = """
@@ -23,9 +25,11 @@ CREATE INDEX IF NOT EXISTS ix_community_task_guild ON community_tasks(guild_id, 
 """
 
 
-def board_query(action, guild, task=0, value="", priority=2, request_id=None):
+def board_query(action, guild, task=0, value="", priority=2, request_id=None, *, page=1, page_size=20, lookahead=False):
     """Каждая операция атомарна и ограничена сервером. Возвращает SQL и параметры."""
     args = {"g":guild,"id":task,"v":value.strip(),"p":priority,"request":request_id}
+    if page < 1 or (page != 1 and action not in PAGED):
+        raise UserError("board.error.page")
     if action not in OPTIONS or not 1 <= priority <= 3:
         raise UserError("board.error.priority")
     if action in ("new","edit","search") and not 1 <= len(args["v"]) <= 300:
@@ -43,7 +47,9 @@ def board_query(action, guild, task=0, value="", priority=2, request_id=None):
         conditions = {"list":"state IN ('open','busy')","show":"id=:id","search":"instr(body,:v)>0",
                       "history":"state IN ('done','archived')"}
         order = "id DESC" if action=="history" else "priority, id DESC"
-        return (f"SELECT * FROM community_tasks WHERE guild_id=:g AND {conditions[action]} ORDER BY {order} LIMIT 20",args)
+        args.update(limit=page_size + int(lookahead), offset=(page-1)*page_size)
+        return (f"SELECT * FROM community_tasks WHERE guild_id=:g AND {conditions[action]} "
+                f"ORDER BY {order} LIMIT :limit OFFSET :offset", args)
     if action in ("edit","priority"):
         assignment = "body=:v" if action=="edit" else "priority=:p"
         return (f"UPDATE community_tasks SET {assignment} WHERE guild_id=:g AND id=:id AND state!='archived' RETURNING *",args)

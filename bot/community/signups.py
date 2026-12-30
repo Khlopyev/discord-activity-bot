@@ -218,10 +218,13 @@ class Signups:
                                         (*fields.values(), event))
             return await self._state(guild, channel, event, roster=True)
 
-    async def set_message(self, guild, channel, event, message_id):
+    async def set_message(self, guild, channel, event, message_id, *, clear_image=False):
         async with self.transaction():
             await self._state(guild, channel, event)
-            await self.conn.execute("UPDATE signup_events SET message_id=? WHERE id=?", (message_id, event))
+            await self.conn.execute(
+                "UPDATE signup_events SET message_id=?, image=CASE WHEN ? THEN NULL ELSE image END WHERE id=?",
+                (message_id, clear_image, event),
+            )
 
     async def _state(self, guild, channel, event, user=None, roster=False):
         async with self.conn.execute(
@@ -256,7 +259,7 @@ class Signups:
                       ready_users, row[6], maybe_users, no_users,
                       row[7], row[8], row[9], row[10], row[11], row[12], bool(row[13]), row[14] or LEGACY)
 
-    async def update(self, guild, channel, event, user, action):
+    async def update(self, guild, channel, event, user, action, *, message_id=None):
         if action == "roster":
             # Метаданные и список читаются двумя запросами из одного снимка.
             async with self.transaction(write=False):
@@ -268,6 +271,8 @@ class Signups:
             state = await self._state(guild,channel,event,user)
             if state.closed:
                 raise UserError("signup.error.closed")
+            if message_id is not None and state.message_id not in (None, message_id):
+                raise UserError("signup.error.replaced")
             if action == "join":
                 await self.conn.execute("DELETE FROM signup_replies WHERE event_id=? AND user_id=?", (event,user))
                 await self.conn.execute("INSERT INTO signup_entries(event_id,user_id) VALUES (?,?) "
@@ -298,8 +303,12 @@ class Signups:
                 raise ValueError("Неизвестное действие.")
             return await self._state(guild,channel,event,user)
 
-    async def listing(self, guild, channel):
-        async with self.conn.execute("SELECT id,title,capacity FROM signup_events "
-                                     "WHERE guild_id=? AND channel_id=? AND closed=0 ORDER BY id DESC LIMIT 20",
-                                     (guild,channel)) as cursor:
+    async def listing(self, guild, channel, *, page=1, size=20, lookahead=False):
+        async with self.conn.execute(
+            """SELECT e.id, e.title, e.capacity, e.message_id, e.starts_at,
+                      (SELECT COUNT(*) FROM signup_entries WHERE event_id=e.id)
+               FROM signup_events e WHERE guild_id=? AND channel_id=? AND closed=0
+               ORDER BY id DESC LIMIT ? OFFSET ?""",
+            (guild, channel, size + int(lookahead), (page-1)*size),
+        ) as cursor:
             return await cursor.fetchall()

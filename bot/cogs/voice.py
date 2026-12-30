@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import logging
 from datetime import timedelta
 
@@ -61,20 +62,17 @@ class VoiceTracker(commands.Cog):
     ) -> None:
         if not self._reconciled:
             return
-        if not is_tracked_user(member.guild.id, member, self.settings):
-            # Отказавшийся от трекинга мог быть в войсе до отказа — закрываем сессию.
-            await self.apply_state(member, None)
-            return
         await self.apply_state(member, after)
 
     async def apply_state(self, member: discord.Member, state: discord.VoiceState | None) -> None:
         """Привести хранимую сессию участника в соответствие с его voice state."""
-        desired: tuple[int, bool] | None = None
-        if state is not None and is_tracked_channel(state.channel, self.config, self.settings):
-            desired = (state.channel.id, bool(state.self_stream))
-
         key = (member.guild.id, member.id)
         async with self._lock:
+            desired: tuple[int, bool] | None = None
+            if (state is not None and is_tracked_user(member.guild.id, member, self.settings)
+                    and is_tracked_channel(state.channel, self.config, self.settings)):
+                desired = (state.channel.id, bool(state.self_stream))
+
             current = self._sessions.get(key)
             current_state = (current.channel_id, current.is_stream) if current else None
             if current_state == desired:
@@ -122,6 +120,19 @@ class VoiceTracker(commands.Cog):
                 await self.apply_state(member, state)
 
     # --- синхронизация состояния после старта/реконнекта ---
+
+    @asynccontextmanager
+    async def reset_scope(self, guild_id, user_id, restart_at):
+        """Не даём фоновому начислению пересечь границу сброса."""
+        async with self._lock:
+            yield
+            for key, session in list(self._sessions.items()):
+                if key[0] != guild_id or (user_id is not None and key[1] != user_id):
+                    continue
+                if restart_at is None:
+                    del self._sessions[key]
+                else:
+                    session.joined_at = session.credited_until = restart_at
 
     async def reconcile(self) -> None:
         """Закрыть «осиротевшие» сессии и открыть их для всех, кто сейчас в войсе.

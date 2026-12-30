@@ -50,7 +50,8 @@ class SignupButton(discord.ui.DynamicItem[discord.ui.Button],
         store = interaction.client.db.signups
         try:
             state = await store.update(
-                interaction.guild_id, interaction.channel_id, self.event, interaction.user.id, self.action
+                interaction.guild_id, interaction.channel_id, self.event, interaction.user.id, self.action,
+                message_id=interaction.message.id,
             )
         except UserError as exc:
             await interaction.followup.send(exc.text(lang), ephemeral=True)
@@ -127,19 +128,40 @@ def card(state):
 invitation = card
 
 
-async def refresh(store, guild, channel, event, message):
-    """Перерисовать карточку на сообщении. Ошибки Discord не мешают ответу участнику."""
-    if message is None:
-        return
+async def retire(message, state, guild, channel):
+    """Старое сообщение больше не должно показывать имена и принимать ответы."""
+    url = f"https://discord.com/channels/{guild}/{channel}/{state.message_id}"
+    link = discord.Embed(description=t(state.lang, "signup.redirect", event=state.event_id, url=url))
+    link.set_footer(text=t(state.lang, "signup.card.footer_closed", event=state.event_id))
+    try:
+        await message.edit(embed=link, view=None)
+    except discord.NotFound:
+        return True
+    except discord.HTTPException:
+        log.warning("Не удалось заменить старую карточку #%s", state.event_id, exc_info=True)
+        return False
+    return True
+
+
+async def refresh(store, guild, channel, event, message=None, *, target=None):
+    """Читаем состав и номер актуальной карточки под одной блокировкой."""
     async with store.card_locks[event]:
         try:
             state = await store.update(guild, channel, event, 0, "roster")
-        except ValueError:
-            return
+        except UserError:
+            return False
+        if target is not None and state.message_id:
+            message = target.get_partial_message(state.message_id)
+        if message is None:
+            return False
+        if state.message_id and message.id != state.message_id:
+            return await retire(message, state, guild, channel)
         try:
             await message.edit(**card(state))
         except discord.HTTPException:
             log.warning("Не удалось обновить карточку ивента #%s", event, exc_info=True)
+            return False
+        return True
 
 
 def ping_for(role):
@@ -190,6 +212,10 @@ class SignupCommands(LocalizedCog):
                      thread: bool = True, hidden: bool = False,
                      language: app_commands.Choice[str] | None = None):
         await interaction.response.defer(ephemeral=True)
+        if (ping is not None and (ping.is_default() or not ping.mentionable)
+                and not interaction.permissions.mention_everyone):
+            await self._reply(interaction, "signup.ping_denied")
+            return
         lang = language.value if language else lang_of(interaction.locale)
         details = {"description": description, "duration": duration, "location": location,
                    "hidden": hidden, "lang": lang, **self._moment(when)}
@@ -204,6 +230,13 @@ class SignupCommands(LocalizedCog):
         await self._publish(interaction, state, image=image, ping=ping, thread=thread)
 
     async def _publish(self, interaction, state, *, image=None, ping=None, thread=False):
+        async with self.store.card_locks[state.event_id]:
+            latest = await self.store.update(
+                interaction.guild_id, interaction.channel_id, state.event_id, 0, "roster"
+            )
+            await self._publish_locked(interaction, latest, image=image, ping=ping, thread=thread)
+
+    async def _publish_locked(self, interaction, state, *, image, ping, thread):
         if state.closed:
             await self._reply(interaction, "signup.publish.closed")
             return
@@ -211,14 +244,28 @@ class SignupCommands(LocalizedCog):
         file = await self._image_file(interaction, state, image)
         if file is not None:
             message_args["file"] = file
+        elif state.image:
+            message_args["embed"].set_image(url=None)
         try:
             message = await interaction.channel.send(**message_args)
         except discord.HTTPException:
             await self._reply(interaction, "signup.publish.failed", event=state.event_id)
             return
-        await self.store.set_message(interaction.guild_id, interaction.channel_id, state.event_id, message.id)
+        await self.store.set_message(
+            interaction.guild_id, interaction.channel_id, state.event_id, message.id,
+            clear_image=bool(state.image and file is None),
+        )
         lang = lang_of(interaction.locale)
         body = t(lang, "signup.publish.done", url=message.jump_url)
+        if state.image and file is None:
+            body += "\n" + t(lang, "signup.image_missing")
+        if state.message_id and state.message_id != message.id:
+            previous = interaction.channel.get_partial_message(state.message_id)
+            current = await self.store.update(
+                interaction.guild_id, interaction.channel_id, state.event_id, 0, "roster"
+            )
+            if not await retire(previous, current, interaction.guild_id, interaction.channel_id):
+                body += "\n" + t(lang, "signup.old_warning")
         if thread:
             try:
                 await message.create_thread(name=state.title[:100])
@@ -243,10 +290,10 @@ class SignupCommands(LocalizedCog):
         return None
 
     async def _refresh_card(self, interaction, state):
-        if state.message_id is None:
-            return
-        message = interaction.channel.get_partial_message(state.message_id)
-        await refresh(self.store, interaction.guild_id, interaction.channel_id, state.event_id, message)
+        return await refresh(
+            self.store, interaction.guild_id, interaction.channel_id, state.event_id,
+            target=interaction.channel,
+        )
 
     @signup.command(name="edit", description="Edit an event. \"-\" clears a field")
     @app_commands.describe(
@@ -280,8 +327,8 @@ class SignupCommands(LocalizedCog):
             await self._reply(interaction, "signup.edit.empty")
             return
         state = await self.store.edit(interaction.guild_id, interaction.channel_id, event, **changes)
-        await self._refresh_card(interaction, state)
-        await self._reply(interaction, "signup.edit.done", event=event)
+        updated = await self._refresh_card(interaction, state)
+        await self._reply(interaction, "signup.edit.done" if updated else "signup.unavailable", event=event)
 
     @signup.command(name="publish", description="Post the card for the same event again")
     @app_commands.describe(event="Event number")
@@ -292,12 +339,33 @@ class SignupCommands(LocalizedCog):
         await self._publish(interaction, state)
 
     @signup.command(name="list", description="Open events in this channel")
-    async def listing(self, interaction: discord.Interaction):
+    @app_commands.describe(page="Page number (starts at 1)")
+    async def listing(self, interaction: discord.Interaction, page: app_commands.Range[int, 1, 1000000] = 1):
         await interaction.response.defer(ephemeral=True)
         lang = lang_of(interaction.locale)
-        rows = await self.store.listing(interaction.guild_id, interaction.channel_id)
-        text = "\n".join(t(lang, "signup.list.row", event=row[0], title=row[1], capacity=row[2]) for row in rows)
-        embed = discord.Embed(title=t(lang, "signup.list.title"), description=text or t(lang, "signup.list.empty"))
+        size = 8
+        rows = await self.store.listing(
+            interaction.guild_id, interaction.channel_id, page=page, size=size, lookahead=True
+        )
+        lines = []
+        for event, title, capacity, message_id, start, count in rows[:size]:
+            seats = t(lang, "signup.seats", taken=min(count, capacity), capacity=capacity,
+                      waiting=max(0, count - capacity))
+            title = discord.utils.escape_markdown(" ".join(title.split()))
+            line = t(lang, "signup.list.row", event=event, title=title, seats=seats)
+            if start:
+                line += f" · <t:{start}:R>"
+            if message_id:
+                url = f"https://discord.com/channels/{interaction.guild_id}/{interaction.channel_id}/{message_id}"
+                line += f" · [{t(lang, 'signup.card_link')}]({url})"
+            else:
+                line += " · " + t(lang, "signup.not_posted")
+            lines.append(line)
+        empty = "page.empty" if page > 1 else "signup.list.empty"
+        embed = discord.Embed(title=t(lang, "signup.list.title"), description="\n".join(lines) or t(lang, empty))
+        if page > 1 or len(rows) > size:
+            key = "page.next" if len(rows) > size else "page.last"
+            embed.set_footer(text=t(lang, key, page=page, next_page=page + 1))
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @signup.command(name="roster", description="Show the roster and waitlist order")
@@ -350,8 +418,11 @@ class SignupCommands(LocalizedCog):
             return
         await interaction.response.defer(ephemeral=True)
         state = await self.store.update(interaction.guild_id, interaction.channel_id, event, interaction.user.id, "close")
-        await self._refresh_card(interaction, state)
-        await self._reply(interaction, "signup.close.done")
+        updated = await self._refresh_card(interaction, state)
+        body = t(lang_of(interaction.locale), "signup.close.done")
+        if not updated and state.message_id:
+            body += "\n" + t(lang_of(interaction.locale), "signup.old_warning")
+        await interaction.followup.send(body, ephemeral=True)
 
     async def cog_app_command_error(self, interaction, error):
         lang = lang_of(interaction.locale)

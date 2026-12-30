@@ -117,7 +117,7 @@ class Community(LocalizedCog):
     @app_commands.choices(action=choices(board.OPTIONS))
     @app_commands.describe(action="Board action")
     @app_commands.describe(
-        task="Task number",
+        task="Task number", page="Page number (starts at 1)",
         value="Description or exact text to search for",
         priority="1 = high, 2 = normal, 3 = low",
     )
@@ -129,6 +129,7 @@ class Community(LocalizedCog):
         task: int = 0,
         value: str = "",
         priority: app_commands.Range[int, 1, 3] = 2,
+        page: app_commands.Range[int, 1, 1000000] = 1,
     ):
         lang = interaction_lang(interaction)
         await interaction.response.defer(ephemeral=True)
@@ -137,11 +138,13 @@ class Community(LocalizedCog):
             return
         try:
             rows = await self.bot.db.community_board(
-                action.value, interaction.guild_id, task, value, priority, interaction.id
+                action.value, interaction.guild_id, task, value, priority, interaction.id, page=page
             )
         except UserError as exc:
             await interaction.followup.send(exc.text(lang), ephemeral=True)
             return
+        more = len(rows) > board.PAGE_SIZE
+        rows = rows[:board.PAGE_SIZE]
         if action.value == "overview":
             lines = [f"{t(lang, 'board.state.' + r['state'])}: {r['n']}" for r in rows]
         else:
@@ -149,6 +152,8 @@ class Community(LocalizedCog):
                 f"#{r['id']} · P{r['priority']} · {t(lang, 'board.state.' + r['state'])} · {r['body']}"
                 for r in rows
             ]
-        await result(
-            interaction, t(lang, board.OPTIONS[action.value]), "\n".join(lines) or t(lang, "board.empty")
-        )
+        title = t(lang, board.OPTIONS[action.value])
+        if action.value in board.PAGED and (more or page > 1):
+            title += " · " + t(lang, "page.next" if more else "page.last", page=page, next_page=page + 1)
+        empty = "board.transition" if action.value not in board.READ else "board.empty"
+        await result(interaction, title, "\n".join(lines) or t(lang, "page.empty" if page > 1 else empty))

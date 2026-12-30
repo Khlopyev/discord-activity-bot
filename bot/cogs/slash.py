@@ -34,6 +34,19 @@ class SlashCommands(LocalizedCog):
         self.bot = bot
         self.stats: StatsService = bot.stats
 
+    @app_commands.command(name="help", description="Find commands and see what they do")
+    @app_commands.guild_only()
+    async def guide(self, interaction: discord.Interaction):
+        lang = interaction_lang(interaction)
+        embed = discord.Embed(title=t(lang, "guide.title"), description=t(lang, "guide.welcome"))
+        sections = ["stats", "events", "privacy"]
+        if interaction.permissions.manage_guild:
+            sections.append("admin")
+        for section in sections:
+            embed.add_field(name=t(lang, f"guide.{section}"), value=t(lang, f"guide.{section}_body"), inline=False)
+        embed.set_footer(text=t(lang, "guide.zone", zone=self.bot.config.timezone_name))
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
     @app_commands.command(name="leaderboard", description="Show the most active server members")
     @app_commands.describe(
         metric="Ranking metric", period="Time period", limit="Number of places to show (1–25)"

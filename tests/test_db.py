@@ -492,3 +492,34 @@ async def test_prune_keeps_aggregates(db):
         assert (await cursor.fetchone())["n"] == 0
     totals = await db.user_totals(GUILD, ALICE, voice_weight=1.0, message_weight=1.0)
     assert totals.voice_seconds == 7200
+
+
+@pytest.mark.asyncio
+async def test_leaderboard_counts_activity_after_a_zero_first_day(db):
+    await voice(db, ALICE, dt(17, 10), dt(17, 11))
+    await db.add_message_counts([(GUILD, BOB, 100, "2026-08-17", 1, 0),
+                                 (GUILD, ALICE, 100, "2026-08-18", 5, 0)])
+    await voice(db, BOB, dt(18, 10), dt(18, 12))
+    args = dict(voice_weight=1, message_weight=1, limit=10)
+    text = await db.leaderboard(GUILD, "text", **args)
+    assert [(r.user_id, r.message_count) for r in text] == [(ALICE, 5), (BOB, 1)]
+    talk = await db.leaderboard(GUILD, "voice", **args)
+    assert [(r.user_id, r.voice_seconds) for r in talk] == [(BOB, 7200), (ALICE, 3600)]
+
+
+@pytest.mark.asyncio
+async def test_board_can_reach_older_tasks_and_reject_page_on_write(db):
+    from bot.community.board import PAGE_SIZE
+    from bot.i18n import UserError
+
+    for n in range(25):
+        await db.community_board("new", GUILD, 0, f"task {n}", 2, n)
+    for action in ("list", "search"):
+        ids = []
+        for page in (1, 2, 3):
+            rows = await db.community_board(action, GUILD, 0, "task", 2, 80, page=page)
+            ids.extend(row["id"] for row in rows[:PAGE_SIZE])
+        assert ids == list(range(25, 0, -1))
+    with pytest.raises(UserError):
+        await db.community_board("done", GUILD, 1, "", 2, 81, page=2)
+    assert (await db.community_board("show", GUILD, 1, "", 2, 82))[0]["state"] == "open"

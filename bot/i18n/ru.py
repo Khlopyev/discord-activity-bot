@@ -1,6 +1,36 @@
 """Русский каталог. Правила текста — в docs/LANGUAGE.md."""
 
 MESSAGES = {
+    "signup.error.replaced": "Это старая карточка. Откройте актуальную через /signup list.",
+    "guide.title": "Команды сервера",
+    "guide.welcome": "Начните с /stats, чтобы посмотреть свои результаты. Параметр «Участник» можно пропустить.",
+    "guide.stats": "Активность",
+    "guide.stats_body": "/leaderboard · /serverstats · /games\n/profile и /heatmap покажут карточку и карту активности. /trend сравнит две недели, /insight разберёт 28 полных дней.\n/season покажет топ месяца, /progress покажет ваш опыт и задания.",
+    "guide.events": "Ивенты и задачи",
+    "guide.events_body": "/signup list откроет ивенты этого канала. Нажмите «Иду» на карточке, чтобы занять место.\n/event-times подберёт время, /timetable рассчитает расписание, /draw разделит игроков. /board покажет задачи.",
+    "guide.privacy": "Приватность",
+    "guide.privacy_body": "/privacy покажет, что учитывается. /optout удалит историю без возможности восстановления. /optin начнёт сбор заново.",
+    "guide.admin": "Управление сервером",
+    "guide.admin_body": "/signup create → /signup edit → /signup roster → /signup teams → /signup close. Если карточка потерялась, используйте /signup publish.\n/admin language · /admin summary-channel · /admin exclusions · /admin exclude-channel · /admin include-channel · /admin export\n/admin reset-stats без участника сбросит весь сервер.",
+    "guide.zone": "Время сервера · {zone}",
+    "page.next": "Страница {page} · дальше укажите страницу {next_page}",
+    "page.last": "Страница {page} · конец списка",
+    "page.empty": "Страница пуста. Вернитесь на первую страницу.",
+    "board.error.page": "Страницы доступны для списка, поиска и истории.",
+    "board.transition": "Изменений нет. Проверьте номер через просмотр задачи. В архив можно перенести только завершённую задачу.",
+    "admin.fixed": "{channel} по-прежнему исключён. Проверьте настройки AFK и список исключений в конфигурации бота.",
+    "admin.schedule_off": "Оба периода выключены. Автосводки отключены.",
+    "admin.file": "Список исключений во вложении.",
+    "draw.unpaired": "Без пары: {name}",
+    "signup.card_link": "Открыть",
+    "signup.not_posted": "Карточка ещё не опубликована",
+    "signup.redirect": "Актуальная карточка ивента #{event}: {url}",
+    "signup.old_warning": "Не удалось убрать старую карточку. Проверьте её вручную.",
+    "signup.unavailable": "Данные сохранены, но карточка не обновилась. Проверьте права бота и используйте /signup publish для открытого ивента.",
+    "signup.image_missing": "Картинка недоступна. Карточка опубликована без неё.",
+    "signup.ping_denied": "Для этого упоминания нужно право «Упоминать @everyone, @here и все роли».",
+    "signup.seats": "занято {taken}/{capacity} · резерв {waiting}",
+    "text.limit": "Укажите число от 1 до 25.",
     "season.title": "Сезон {start:%m.%Y} · Топ-10",
     "season.row": "**{place}.** <@{user}> · **{xp} XP** · ур. {level}",
     "season.empty": "За этот месяц пока никто не набрал опыт.",
@@ -88,7 +118,7 @@ MESSAGES = {
     "signup.edit.done": "Ивент #{event} обновлён.",
     "signup.edit.empty": "Укажите хотя бы одно поле, которое нужно изменить.",
     "signup.list.title": "Открытые ивенты",
-    "signup.list.row": "#{event} · {title} · мест: {capacity}",
+    "signup.list.row": "#{event} · {title} · {seats}",
     "signup.list.empty": "В этом канале нет открытых ивентов.",
     "signup.roster.main": "{place}. <@{user}> · {status}",
     "signup.roster.here": "на месте",
@@ -371,6 +401,8 @@ MESSAGES = {
 
 # Описания слэш-команд: английская базовая строка → русская.
 COMMANDS = {
+    "Page number (starts at 1)": "Номер страницы, начиная с 1",
+    "Find commands and see what they do": "Найти команды и узнать, как ими пользоваться",
     "Show the top 10 members by season XP": "Десятка лидеров сезона по опыту",
     "Show last month’s results": "Показать итоги прошлого месяца",
     "View your level, XP and weekly goals": "Мой уровень, опыт и задания недели",
@@ -474,6 +506,7 @@ COMMANDS = {
 
 # Названия параметров слэш-команд. Только строчные буквы, цифры, _ и -.
 PARAMETERS = {
+    "page": "страница",
     "previous": "прошлый_месяц",
     "user": "участник",
     "title": "название",

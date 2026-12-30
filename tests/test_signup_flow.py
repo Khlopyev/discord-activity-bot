@@ -301,7 +301,7 @@ async def test_image_and_ping_survive_republish(tmp_path):
         channel = Channel()
         picture = discord.File(fp=io.BytesIO(b"png"), filename="event.png")
         image = SimpleNamespace(filename="Карта Ростова.PNG", to_file=AsyncMock(return_value=picture))
-        role = SimpleNamespace(is_default=lambda: False, mention="<@&77>")
+        role = SimpleNamespace(is_default=lambda: False, mention="<@&77>", mentionable=True)
         await command(db, "create", ORG, channel, title="С картой", places=3, image=image, ping=role)
         first = channel.last
         image.to_file.assert_awaited_once_with(filename="event.png")
@@ -408,5 +408,64 @@ async def test_card_language_follows_organizer_and_replies_follow_member(tmp_pat
                                 language=app_commands.Choice(name="Русский", value="ru"))
         assert text == f"Event #{event_of(english)} updated."
         assert ids(english.field("✅ Идут (1/1)")) == [A]
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_republish_retires_previous_card_and_rejects_stale_clicks(tmp_path):
+    db = await open_db(tmp_path / "activity.db")
+    try:
+        channel = Channel()
+        await command(db, "create", ORG, channel, title="Game", places=1)
+        old = channel.last
+        event = event_of(old)
+        await press(db, A, old, "join")
+        await command(db, "publish", ORG, channel, event=event)
+        current = channel.last
+        assert old.buttons == {} and not old.embed.fields
+        assert current.jump_url in old.embed.description
+        assert "старая карточка" in await press(db, A, old, "no")
+        assert "место 1" in await press(db, A, current, "status")
+        await command(db, "edit", ORG, channel, event=event, hidden=True)
+        assert not ids(str(current.embed.to_dict()) + str(old.embed.to_dict()))
+        await press(db, B, current, "join")
+        _, listing = await command(db, "list", C, channel, manage=False)
+        assert current.jump_url in listing and "занято 1/1 · резерв 1" in listing
+        assert not ids(listing)
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_mass_ping_requires_permission_before_creation(tmp_path):
+    db = await open_db(tmp_path / "activity.db")
+    try:
+        channel = Channel()
+        for default in (True, False):
+            role = SimpleNamespace(is_default=lambda: default, mentionable=False)
+            _, text = await command(db, "create", ORG, channel, title="Game", places=1, ping=role)
+            assert "@everyone" in text
+        assert not channel.messages and not await db.signups.listing(GUILD, CHANNEL)
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_event_pages_and_missing_image(tmp_path):
+    db = await open_db(tmp_path / "activity.db")
+    try:
+        channel = Channel()
+        for i in range(9):
+            await command(db, "create", ORG, channel, title=f"Game {i}", places=2)
+        _, page1 = await command(db, "list", A, channel, manage=False)
+        _, page2 = await command(db, "list", A, channel, manage=False, page=2)
+        assert "Game 0" not in page1 and "Game 0" in page2 and "Game 1" not in page2
+        event = event_of(channel.last)
+        await db.signups.edit(GUILD, CHANNEL, event, image="missing.png")
+        _, result = await command(db, "publish", ORG, channel, event=event)
+        assert "Картинка недоступна" in result
+        await press(db, A, channel.last, "join")
+        assert channel.last.embed.image.url is None
     finally:
         await db.close()
