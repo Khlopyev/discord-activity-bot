@@ -19,8 +19,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from .localized import LocalizedCog
+from ..i18n import interaction_lang, t
 from ..db import EXPORTABLE_TABLES
-from ..settings import EXCLUDED_CHANNELS, SUMMARY_CHANNEL, SUMMARY_MONTHLY, SUMMARY_WEEKLY
+from ..settings import EXCLUDED_CHANNELS, SERVER_LANGUAGE, SUMMARY_CHANNEL, SUMMARY_MONTHLY, SUMMARY_WEEKLY
 
 log = logging.getLogger(__name__)
 
@@ -148,12 +150,7 @@ def _to_csv(rows) -> str:
     return text.getvalue()
 
 
-# Запись на ивенты участник делает сам, и к сбору статистики она не относится.
-SIGNUPS_NOTE = ("Записи на ивенты хранятся отдельно и этой настройкой не затрагиваются: "
-                "отменить запись можно кнопкой «Не иду» в карточке ивента.")
-
-
-class Admin(commands.Cog):
+class Admin(LocalizedCog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.db = bot.db
@@ -162,28 +159,28 @@ class Admin(commands.Cog):
 
     # --- приватность, доступно всем ---
 
-    @app_commands.command(name="privacy", description="Проверить сбор своей статистики на этом сервере")
+    @app_commands.command(name="privacy", description="Check how your activity is tracked on this server")
     @app_commands.guild_only()
     async def privacy(self, interaction: discord.Interaction) -> None:
+        lang = interaction_lang(interaction)
         if self.settings.is_opted_out(interaction.guild_id, interaction.user.id):
-            status = "Сбор вашей статистики отключён. Возобновить его можно через /optin."
+            status = t(lang, "privacy.off")
         else:
-            metrics = ["время в голосовых каналах", "число сообщений"]
+            metrics = [t(lang, "privacy.voice"), t(lang, "privacy.messages")]
             if self.bot.config.track_char_count:
-                metrics.append("число символов")
+                metrics.append(t(lang, "privacy.characters"))
             if self.bot.config.enable_presence_tracking:
-                metrics.append("активности Rich Presence")
-            status = ("На этом сервере включён учёт: " + ", ".join(metrics) + ".\n"
-                      "Текст сообщений не сохраняется. Отключить сбор и удалить свою "
-                      "статистику можно через /optout.")
-        status += "\n" + SIGNUPS_NOTE
+                metrics.append(t(lang, "privacy.presence"))
+            status = t(lang, "privacy.info", metrics=", ".join(metrics))
+        status += "\n" + t(lang, "privacy.events")
         await interaction.response.send_message(status, ephemeral=True)
 
     @app_commands.command(
-        name="optout", description="Отказаться от сбора статистики и удалить свою историю"
+        name="optout", description="Stop tracking and delete your activity history"
     )
     @app_commands.guild_only()
     async def optout(self, interaction: discord.Interaction) -> None:
+        lang = interaction_lang(interaction)
         guild_id = interaction.guild.id
         user_id = interaction.user.id
 
@@ -200,27 +197,25 @@ class Admin(commands.Cog):
         self.stats.invalidate(guild_id)
 
         await interaction.followup.send(
-            "Готово. Сбор данных о вас на этом сервере остановлен, "
-            f"вся накопленная статистика удалена (записей: {removed}).\n"
-            "Вернуть историю нельзя. Возобновить сбор — командой `/optin`.\n"
-            + SIGNUPS_NOTE,
+            t(lang, "privacy.deleted", removed=removed)
+            + t(lang, "privacy.events"),
             ephemeral=True,
         )
 
-    @app_commands.command(name="optin", description="Возобновить сбор статистики")
+    @app_commands.command(name="optin", description="Resume activity tracking")
     @app_commands.guild_only()
     async def optin(self, interaction: discord.Interaction) -> None:
+        lang = interaction_lang(interaction)
         guild_id = interaction.guild.id
         if not self.settings.is_opted_out(guild_id, interaction.user.id):
             await interaction.response.send_message(
-                "Сбор статистики о вас и так включён.", ephemeral=True
+                t(lang, "privacy.already"), ephemeral=True
             )
             return
 
         await self.settings.set_optout(guild_id, interaction.user.id, False)
         await interaction.response.send_message(
-            "Сбор статистики возобновлён — с этого момента. "
-            "Удалённая ранее история не восстанавливается.",
+            t(lang, "privacy.resumed"),
             ephemeral=True,
         )
 
@@ -242,18 +237,19 @@ class Admin(commands.Cog):
 
     admin = app_commands.Group(
         name="admin",
-        description="Администрирование бота статистики",
+        description="Manage activity tracking",
         default_permissions=discord.Permissions(manage_guild=True),
         guild_only=True,
     )
 
-    @admin.command(name="exclude-channel", description="Исключить канал из трекинга")
-    @app_commands.describe(channel="Канал, который перестанет учитываться")
+    @admin.command(name="exclude-channel", description="Exclude a channel from tracking")
+    @app_commands.describe(channel="Channel to exclude")
     async def exclude_channel(
         self,
         interaction: discord.Interaction,
         channel: discord.VoiceChannel | discord.TextChannel | discord.StageChannel,
     ) -> None:
+        lang = interaction_lang(interaction)
         if not await self._ensure_admin(interaction):
             return
         added = await self.settings.exclude_channel(interaction.guild.id, channel.id)
@@ -262,22 +258,22 @@ class Admin(commands.Cog):
             # фоновое начисление канал у открытых сессий не перепроверяет.
             await self._resync_voice(interaction.guild)
             await interaction.response.send_message(
-                f"{channel.mention} исключён из трекинга. Уже накопленная по нему "
-                "статистика сохраняется — учёт останавливается с этого момента.",
+                t(lang, "admin.exclude", channel=channel.mention),
                 ephemeral=True,
             )
         else:
             await interaction.response.send_message(
-                f"{channel.mention} уже был исключён.", ephemeral=True
+                t(lang, "admin.excluded", channel=channel.mention), ephemeral=True
             )
 
-    @admin.command(name="include-channel", description="Вернуть канал в трекинг")
-    @app_commands.describe(channel="Канал, который снова начнёт учитываться")
+    @admin.command(name="include-channel", description="Resume tracking a channel")
+    @app_commands.describe(channel="Channel to include again")
     async def include_channel(
         self,
         interaction: discord.Interaction,
         channel: discord.VoiceChannel | discord.TextChannel | discord.StageChannel,
     ) -> None:
+        lang = interaction_lang(interaction)
         if not await self._ensure_admin(interaction):
             return
         removed = await self.settings.include_channel(interaction.guild.id, channel.id)
@@ -286,14 +282,15 @@ class Admin(commands.Cog):
             # а не со следующего их захода.
             await self._resync_voice(interaction.guild)
         message = (
-            f"{channel.mention} снова учитывается."
+            t(lang, "admin.include", channel=channel.mention)
             if removed
-            else f"{channel.mention} и так не был исключён."
+            else t(lang, "admin.included", channel=channel.mention)
         )
         await interaction.response.send_message(message, ephemeral=True)
 
-    @admin.command(name="exclusions", description="Показать исключённые каналы")
+    @admin.command(name="exclusions", description="List excluded channels")
     async def exclusions(self, interaction: discord.Interaction) -> None:
+        lang = interaction_lang(interaction)
         if not await self._ensure_admin(interaction):
             return
         guild = interaction.guild
@@ -302,20 +299,20 @@ class Admin(commands.Cog):
 
         lines = []
         if guild.afk_channel is not None and self.bot.config.exclude_afk_channel:
-            lines.append(f"{guild.afk_channel.mention} — AFK-канал, исключён автоматически")
+            lines.append(t(lang, "admin.afk", channel=guild.afk_channel.mention))
         for channel_id in self.bot.config.excluded_channel_ids:
-            lines.append(f"<#{channel_id}> — из переменной окружения")
+            lines.append(t(lang, "admin.env", channel=channel_id))
         for channel_id in ids:
-            lines.append(f"<#{channel_id}> — командой")
+            lines.append(t(lang, "admin.manual", channel=channel_id))
 
         await interaction.response.send_message(
-            "\n".join(lines) if lines else "Исключений нет.", ephemeral=True
+            "\n".join(lines) if lines else t(lang, "admin.empty"), ephemeral=True
         )
 
-    @admin.command(name="reset-stats", description="Сбросить статистику сервера или участника")
+    @admin.command(name="reset-stats", description="Reset activity for the server or one member")
     @app_commands.describe(
-        user="Чью статистику сбросить. Без него сбрасывается весь сервер",
-        confirm="Обязательное подтверждение — действие необратимо",
+        user="Member to reset (omit to reset the entire server)",
+        confirm="Confirm this irreversible action",
     )
     async def reset_stats(
         self,
@@ -323,11 +320,12 @@ class Admin(commands.Cog):
         confirm: bool,
         user: discord.Member | None = None,
     ) -> None:
+        lang = interaction_lang(interaction)
         if not await self._ensure_admin(interaction):
             return
         if not confirm:
             await interaction.response.send_message(
-                "Сброс отменён: параметр `confirm` должен быть `True`.", ephemeral=True
+                t(lang, "admin.confirm"), ephemeral=True
             )
             return
 
@@ -338,7 +336,7 @@ class Admin(commands.Cog):
             target = user.display_name
         else:
             removed = await self.db.purge_guild(interaction.guild.id)
-            target = "весь сервер"
+            target = t(lang, "admin.server")
             # Открытые сессии переоткроются на следующем on_ready; чтобы не
             # дописать время в только что очищенные таблицы, сбрасываем их сразу.
             for cog_name in ("VoiceTracker", "PresenceTracker"):
@@ -349,20 +347,21 @@ class Admin(commands.Cog):
         self.stats.invalidate(interaction.guild.id)
 
         await interaction.followup.send(
-            f"Статистика сброшена ({target}). Удалено записей: {removed}.", ephemeral=True
+            t(lang, "admin.reset", target=target, removed=removed), ephemeral=True
         )
 
-    @admin.command(name="export", description="Выгрузить статистику сервера файлом")
-    @app_commands.describe(fmt="Формат выгрузки")
+    @admin.command(name="export", description="Export server activity to a file")
+    @app_commands.describe(fmt="Export format")
     @app_commands.choices(
         fmt=[
-            app_commands.Choice(name="CSV (архив по таблицам)", value="csv"),
-            app_commands.Choice(name="JSON (один файл)", value="json"),
+            app_commands.Choice(name="CSV (one file per table in a ZIP archive)", value="csv"),
+            app_commands.Choice(name="JSON (single file)", value="json"),
         ]
     )
     async def export(
         self, interaction: discord.Interaction, fmt: app_commands.Choice[str] | None = None
     ) -> None:
+        lang = interaction_lang(interaction)
         if not await self._ensure_admin(interaction):
             return
 
@@ -374,9 +373,7 @@ class Admin(commands.Cog):
             blob, total = await self._collect_export(guild.id, chosen)
         except ExportTooLarge as overflow:
             await interaction.followup.send(
-                f"Выгрузка переросла лимит вложений Discord (остановился на "
-                f"{overflow.rows} строках). Заберите файл базы `data/activity.db` "
-                "с сервера напрямую.",
+                t(lang, "admin.overflow", rows=overflow.rows),
                 ephemeral=True,
             )
             return
@@ -384,7 +381,7 @@ class Admin(commands.Cog):
         writer = _JsonExport if chosen == "json" else _ZipExport
         filename = f"activity-{guild.id}.{writer.filename_suffix}"
         await interaction.followup.send(
-            f"Выгружено строк: {total}.",
+            t(lang, "admin.export", total=total),
             file=discord.File(io.BytesIO(blob), filename=filename),
             ephemeral=True,
         )
@@ -406,11 +403,26 @@ class Admin(commands.Cog):
                     raise ExportTooLarge(total)
         return await asyncio.to_thread(export.finish), total
 
-    @admin.command(name="summary-channel", description="Канал для автоматических сводок")
+    @admin.command(name="language", description="Set the language for text commands and automatic summaries")
+    @app_commands.describe(language="Server language")
+    @app_commands.choices(language=[
+        app_commands.Choice(name="Russian", value="ru"),
+        app_commands.Choice(name="English", value="en"),
+    ])
+    async def language(self, interaction: discord.Interaction, language: app_commands.Choice[str]) -> None:
+        if not await self._ensure_admin(interaction):
+            return
+        lang = interaction_lang(interaction)
+        await self.settings.update(interaction.guild.id, {SERVER_LANGUAGE: language.value})
+        await interaction.response.send_message(
+            t(lang, "admin.language", language=t(lang, "language." + language.value)), ephemeral=True
+        )
+
+    @admin.command(name="summary-channel", description="Configure automatic summaries")
     @app_commands.describe(
-        channel="Куда присылать сводки. Без него автосводки выключаются",
-        weekly="Присылать еженедельную сводку",
-        monthly="Присылать ежемесячную сводку",
+        channel="Destination channel (omit to disable summaries)",
+        weekly="Send weekly summaries",
+        monthly="Send monthly summaries",
     )
     async def summary_channel(
         self,
@@ -419,19 +431,19 @@ class Admin(commands.Cog):
         weekly: bool = True,
         monthly: bool = True,
     ) -> None:
+        lang = interaction_lang(interaction)
         if not await self._ensure_admin(interaction):
             return
 
         if channel is None:
             await self.settings.update(interaction.guild.id, {SUMMARY_CHANNEL: None})
-            await interaction.response.send_message("Автосводки выключены.", ephemeral=True)
+            await interaction.response.send_message(t(lang, "admin.disabled"), ephemeral=True)
             return
 
         permissions = channel.permissions_for(interaction.guild.me)
         if not (permissions.send_messages and permissions.embed_links):
             await interaction.response.send_message(
-                f"У бота нет прав писать в {channel.mention} "
-                "(нужны «Отправлять сообщения» и «Встраивать ссылки»).",
+                t(lang, "admin.permissions", channel=channel.mention),
                 ephemeral=True,
             )
             return
@@ -440,10 +452,9 @@ class Admin(commands.Cog):
             interaction.guild.id,
             {SUMMARY_CHANNEL: channel.id, SUMMARY_WEEKLY: weekly, SUMMARY_MONTHLY: monthly},
         )
-        kinds = [k for k, on in (("еженедельная", weekly), ("ежемесячная", monthly)) if on]
+        kinds = [k for k, on in ((t(lang, "admin.weekly"), weekly), (t(lang, "admin.monthly"), monthly)) if on]
         await interaction.response.send_message(
-            f"Сводки будут приходить в {channel.mention}: "
-            + (", ".join(kinds) if kinds else "ни одной — обе выключены"),
+            t(lang, "admin.destination", channel=channel.mention, kinds=", ".join(kinds) if kinds else t(lang, "admin.none")),
             ephemeral=True,
         )
 
@@ -452,11 +463,12 @@ class Admin(commands.Cog):
     async def _ensure_admin(self, interaction: discord.Interaction) -> bool:
         """Права на слэш-команды можно переопределить в настройках сервера,
         поэтому проверяем сами, а не только через default_permissions."""
+        lang = interaction_lang(interaction)
         permissions = interaction.user.guild_permissions
         if permissions.manage_guild or permissions.administrator:
             return True
         await interaction.response.send_message(
-            "Команда доступна только тем, у кого есть право «Управлять сервером».",
+            t(lang, "admin.denied"),
             ephemeral=True,
         )
         return False

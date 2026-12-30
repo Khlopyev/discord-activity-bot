@@ -18,15 +18,13 @@ import discord
 
 from .card import CHART_DAYS, CardData, render_card
 from .config import Config
-from .i18n import LEGACY, t
+from .i18n import LEGACY, t, weekday_name
 from .trends import completed_week
 from .seasons import level_progress, season_bounds
 from .heatmap import HeatmapData, render_heatmap
 from .db import Database, GuildTotals, LeaderboardRow
 from .timeutil import (
     ISO_DATE,
-    PERIOD_TITLES,
-    WEEKDAY_NAMES_SQLITE,
     format_duration,
     format_hour_range,
     local_date,
@@ -52,18 +50,6 @@ PERIOD_ALIASES = {
     "all": "all", "alltime": "all", "всё": "all", "все": "all", "a": "all",
 }
 
-METRIC_TITLES = {
-    "voice": "по времени в голосовых каналах",
-    "text": "по количеству сообщений",
-    "combined": "по общему рейтингу активности",
-}
-
-EMPTY_HINT = "Данных пока нет — статистика копится с момента запуска бота."
-
-# Раздел 3.3 брифа прямо требует обозначать неполноту presence-данных в интерфейсе.
-PRESENCE_CAVEAT = "у скрывших активность в настройках приватности игры не видны"
-
-
 # Название игры приходит из Rich Presence, то есть его задаёт произвольное
 # стороннее приложение, и длина ничем не ограничена. Discord отклоняет эмбед
 # целиком, если описание длиннее 4096 символов или поле длиннее 1024, так что
@@ -88,20 +74,20 @@ class UnknownArgument(ValueError):
     """Пользователь передал неизвестную метрику или период."""
 
 
-def resolve_metric(raw: str) -> str:
+def resolve_metric(raw: str, *, lang: str = LEGACY) -> str:
     key = METRIC_ALIASES.get(raw.strip().lower())
     if key is None:
         raise UnknownArgument(
-            f"неизвестная метрика `{raw}`. Доступны: `voice`, `text`, `combined`"
+            t(lang, "stats.metric", raw=raw)
         )
     return key
 
 
-def resolve_period(raw: str) -> str:
+def resolve_period(raw: str, *, lang: str = LEGACY) -> str:
     key = PERIOD_ALIASES.get(raw.strip().lower())
     if key is None:
         raise UnknownArgument(
-            f"неизвестный период `{raw}`. Доступны: `day`, `week`, `month`, `all`"
+            t(lang, "stats.period", raw=raw)
         )
     return key
 
@@ -156,12 +142,11 @@ class StatsService:
             if key[1] != guild_id and entry[0] > now
         }
 
-    def _footer(self, period: str, *, with_formula: bool) -> str:
-        base = f"{PERIOD_TITLES[period].capitalize()} · сутки по {self.config.timezone_name}"
+    def _footer(self, period: str, *, with_formula: bool, lang: str = LEGACY) -> str:
+        base = t(lang, "stats.footer", period=t(lang, "period." + period), tz=self.config.timezone_name)
         if with_formula:
             base += (
-                f" · формула: минуты×{self.config.combined_voice_weight:g}"
-                f" + сообщения×{self.config.combined_message_weight:g}"
+                t(lang, "stats.formula", voice=self.config.combined_voice_weight, messages=self.config.combined_message_weight)
             )
         return base
 
@@ -173,16 +158,16 @@ class StatsService:
         return row.username or f"ID {row.user_id}"
 
     @staticmethod
-    def _channel_label(guild: discord.Guild, channel_id: int) -> str:
+    def _channel_label(guild: discord.Guild, channel_id: int, *, lang: str = LEGACY) -> str:
         channel = guild.get_channel(channel_id)
         if channel is not None:
             return channel.mention
-        return f"удалённый канал ({channel_id})"
+        return t(lang, "stats.deleted", channel=channel_id)
 
     # --- лидерборд ---
 
     async def leaderboard_embed(
-        self, guild: discord.Guild, metric: str, period: str, limit: int
+        self, guild: discord.Guild, metric: str, period: str, limit: int, *, lang: str = LEGACY
     ) -> discord.Embed:
         limit = max(1, min(limit, MAX_LIMIT))
         rows: list[LeaderboardRow] = await self._cached(
@@ -195,67 +180,66 @@ class StatsService:
         # В заголовке — сколько мест реально показано, а не сколько запрошено:
         # «Топ-25» при двенадцати строках выглядит как потерянные данные.
         embed = discord.Embed(
-            title=f"Топ-{len(rows) or limit} активных — {METRIC_TITLES[metric]}",
+            title=t(lang, "stats.top", count=len(rows) or limit, metric=t(lang, "metric." + metric)),
             colour=discord.Colour.blurple(),
         )
         if not rows:
-            embed.description = EMPTY_HINT
-            embed.set_footer(text=self._footer(period, with_formula=False))
+            embed.description = t(lang, "stats.empty")
+            embed.set_footer(text=self._footer(period, lang=lang, with_formula=False))
             return embed
 
         lines = []
         for index, row in enumerate(rows, start=1):
             prefix = MEDALS[index - 1] if index <= len(MEDALS) else f"`{index:>2}.`"
             name = discord.utils.escape_markdown(self.display_name(guild, row))
-            lines.append(f"{prefix} **{name}** — {self._metric_value(metric, row)}")
+            lines.append(f"{prefix} **{name}** — {self._metric_value(metric, row, lang=lang)}")
 
         embed.description = "\n".join(lines)
-        embed.set_footer(text=self._footer(period, with_formula=metric == "combined"))
+        embed.set_footer(text=self._footer(period, lang=lang, with_formula=metric == "combined"))
         return embed
 
     @staticmethod
-    def _metric_value(metric: str, row: LeaderboardRow) -> str:
+    def _metric_value(metric: str, row: LeaderboardRow, *, lang: str = LEGACY) -> str:
         if metric == "voice":
-            value = format_duration(row.voice_seconds)
+            value = format_duration(row.voice_seconds, lang=lang)
             if row.stream_seconds:
-                value += f" (из них стрим {format_duration(row.stream_seconds)})"
+                value += t(lang, "stats.streaming", time=format_duration(row.stream_seconds, lang=lang))
             return value
         if metric == "text":
-            return f"{row.message_count} сообщ."
+            return t(lang, "stats.count", count=row.message_count)
         return (
-            f"{row.combined_score:.0f} очк. "
-            f"({format_duration(row.voice_seconds)} · {row.message_count} сообщ.)"
+            t(lang, "stats.score", score=row.combined_score, time=format_duration(row.voice_seconds, lang=lang), count=row.message_count)
         )
 
     # --- профиль участника ---
 
     async def user_embed(
-        self, guild: discord.Guild, member: discord.abc.User, period: str
+        self, guild: discord.Guild, member: discord.abc.User, period: str, *, lang: str = LEGACY
     ) -> discord.Embed:
         since = self.since(period)
         totals = await self.db.user_totals(guild.id, member.id, since=since, **self._weights)
 
         embed = discord.Embed(
-            title=f"Активность — {member.display_name}", colour=discord.Colour.blurple()
+            title=t(lang, "stats.user", name=member.display_name), colour=discord.Colour.blurple()
         )
         embed.set_thumbnail(url=member.display_avatar.url)
 
         if totals is None:
-            embed.description = f"{PERIOD_TITLES[period].capitalize()} данных нет."
-            embed.set_footer(text=self._footer(period, with_formula=False))
+            embed.description = t(lang, "stats.no_period", period=t(lang, "period." + period))
+            embed.set_footer(text=self._footer(period, lang=lang, with_formula=False))
             return embed
 
-        embed.add_field(name="В голосовых", value=format_duration(totals.voice_seconds))
-        embed.add_field(name="Сообщений", value=str(totals.message_count))
-        embed.add_field(name="Рейтинг", value=f"{totals.combined_score:.0f} очк.")
+        embed.add_field(name=t(lang, "stats.voice"), value=format_duration(totals.voice_seconds, lang=lang))
+        embed.add_field(name=t(lang, "stats.messages"), value=str(totals.message_count))
+        embed.add_field(name=t(lang, "stats.rating"), value=t(lang, "stats.points", score=totals.combined_score))
         if totals.stream_seconds:
-            embed.add_field(name="Стримил в войсе", value=format_duration(totals.stream_seconds))
+            embed.add_field(name=t(lang, "stats.stream"), value=format_duration(totals.stream_seconds, lang=lang))
 
         rank = await self.db.user_rank(guild.id, member.id, since=since, **self._weights)
         if rank is not None:
-            embed.add_field(name="Место на сервере", value=f"{rank[0]} из {rank[1]}")
+            embed.add_field(name=t(lang, "stats.rank"), value=t(lang, "stats.place", place=rank[0], total=rank[1]))
 
-        embed.set_footer(text=self._footer(period, with_formula=True))
+        embed.set_footer(text=self._footer(period, lang=lang, with_formula=True))
         return embed
 
     # --- карточка профиля (раздел 3.5) ---
@@ -321,7 +305,7 @@ class StatsService:
         return embed
 
     async def profile_card(
-        self, guild: discord.Guild, member: discord.Member | discord.abc.User
+        self, guild: discord.Guild, member: discord.Member | discord.abc.User, *, lang: str = LEGACY
     ) -> discord.File:
         """Собрать карточку-изображение. Рендер уходит в поток — Pillow блокирующий."""
         weights = self._weights
@@ -361,9 +345,10 @@ class StatsService:
         peak = None
         if slot is not None:
             weekday, hour = slot
-            peak = f"{WEEKDAY_NAMES_SQLITE[weekday]}, {format_hour_range(hour)}"
+            peak = f"{weekday_name(lang, weekday)}, {format_hour_range(hour)}"
 
         data = CardData(
+            lang=lang,
             display_name=member.display_name,
             guild_name=guild.name,
             avatar_png=await self._avatar_bytes(member),
@@ -381,7 +366,7 @@ class StatsService:
             top_game=top_game,
             peak_slot=peak,
             series=series,
-            footer=f"За всё время · сутки по {self.config.timezone_name}",
+            footer=t(lang, "card.footer", tz=self.config.timezone_name),
         )
 
         png = await asyncio.to_thread(render_card, data)
@@ -399,27 +384,28 @@ class StatsService:
     # --- тепловая карта (раздел 3.2) ---
 
     async def heatmap_image(
-        self, guild: discord.Guild, member: discord.Member | None = None
+        self, guild: discord.Guild, member: discord.Member | None = None, *, lang: str = LEGACY
     ) -> tuple[discord.File | None, str | None]:
         """Изображение тепловой карты. Второй элемент — текст ошибки, если данных нет."""
         user_id = member.id if member is not None else None
         slots = await self.db.heatmap_grid(guild.id, user_id=user_id, **self._weights)
         if not slots:
-            who = f"по {member.display_name}" if member else "по серверу"
-            return None, f"Данных {who} пока нет — тепловая карта копится с момента запуска."
+            who = t(lang, "heatmap.member", name=member.display_name) if member else t(lang, "heatmap.server")
+            return None, t(lang, "heatmap.empty", who=who)
 
         if member is not None:
-            title = f"Тепловая карта — {member.display_name}"
-            subtitle = "Когда участник активен: строки — дни недели, столбцы — часы"
+            title = t(lang, "heatmap.title", name=member.display_name)
+            subtitle = t(lang, "heatmap.personal")
         else:
-            title = f"Тепловая карта — {guild.name}"
-            subtitle = "Когда сервер живёт: строки — дни недели, столбцы — часы"
+            title = t(lang, "heatmap.title", name=guild.name)
+            subtitle = t(lang, "heatmap.guild")
 
         data = HeatmapData(
+            lang=lang,
             title=title,
             subtitle=subtitle,
             slots=slots,
-            footer=f"За всё время · часы по {self.config.timezone_name}",
+            footer=t(lang, "heatmap.footer", tz=self.config.timezone_name),
         )
         png = await asyncio.to_thread(render_heatmap, data)
         suffix = member.id if member else guild.id
@@ -427,14 +413,12 @@ class StatsService:
 
     # --- игры (раздел 3.3) ---
 
-    async def games_embed(self, guild: discord.Guild, period: str, limit: int = 10) -> discord.Embed:
+    async def games_embed(self, guild: discord.Guild, period: str, limit: int = 10, *, lang: str = LEGACY) -> discord.Embed:
         if not self.config.enable_presence_tracking:
             return discord.Embed(
-                title="Трекинг игр выключен",
+                title=t(lang, "games.disabled"),
                 description=(
-                    "Включается через `ENABLE_PRESENCE_TRACKING=true` в `.env` и "
-                    "привилегированные intents Presence и Server Members "
-                    "в Developer Portal."
+                    t(lang, "games.enable")
                 ),
                 colour=discord.Colour.blurple(),
             )
@@ -446,11 +430,11 @@ class StatsService:
         )
 
         embed = discord.Embed(
-            title=f"Топ-{len(rows) or limit} игр на сервере", colour=discord.Colour.blurple()
+            title=t(lang, "games.top", count=len(rows) or limit), colour=discord.Colour.blurple()
         )
         if not rows:
-            embed.description = EMPTY_HINT
-            embed.set_footer(text=self._footer(period, with_formula=False))
+            embed.description = t(lang, "stats.empty")
+            embed.set_footer(text=self._footer(period, lang=lang, with_formula=False))
             return embed
 
         lines = []
@@ -458,44 +442,43 @@ class StatsService:
             prefix = MEDALS[index - 1] if index <= len(MEDALS) else f"`{index:>2}.`"
             name = discord.utils.escape_markdown(game_label(row.name))
             lines.append(
-                f"{prefix} **{name}** — {format_duration(row.seconds)}"
-                f" · игроков: {row.players}"
+                t(lang, "games.row", prefix=prefix, name=name, time=format_duration(row.seconds, lang=lang), players=row.players)
             )
         embed.description = "\n".join(lines)
-        embed.set_footer(text=self._footer(period, with_formula=False) + " · " + PRESENCE_CAVEAT)
+        embed.set_footer(text=self._footer(period, lang=lang, with_formula=False) + " · " + t(lang, "games.caveat"))
         return embed
 
     # --- сводка по серверу ---
 
-    async def server_embed(self, guild: discord.Guild, period: str) -> discord.Embed:
+    async def server_embed(self, guild: discord.Guild, period: str, *, lang: str = LEGACY) -> discord.Embed:
         since = self.since(period)
         totals: GuildTotals = await self._cached(
             ("server", guild.id, period), lambda: self.db.guild_totals(guild.id, since=since)
         )
 
         embed = discord.Embed(
-            title=f"Статистика сервера — {guild.name}", colour=discord.Colour.blurple()
+            title=t(lang, "server.title", name=guild.name), colour=discord.Colour.blurple()
         )
         if guild.icon is not None:
             embed.set_thumbnail(url=guild.icon.url)
 
         if totals.active_users == 0:
-            embed.description = EMPTY_HINT
-            embed.set_footer(text=self._footer(period, with_formula=False))
+            embed.description = t(lang, "stats.empty")
+            embed.set_footer(text=self._footer(period, lang=lang, with_formula=False))
             return embed
 
-        embed.add_field(name="Всего в голосовых", value=format_duration(totals.voice_seconds))
-        embed.add_field(name="Сообщений", value=str(totals.message_count))
-        embed.add_field(name="Активных участников", value=str(totals.active_users))
+        embed.add_field(name=t(lang, "server.voice"), value=format_duration(totals.voice_seconds, lang=lang))
+        embed.add_field(name=t(lang, "stats.messages"), value=str(totals.message_count))
+        embed.add_field(name=t(lang, "server.active"), value=str(totals.active_users))
         if totals.stream_seconds:
-            embed.add_field(name="Стримов в войсе", value=format_duration(totals.stream_seconds))
+            embed.add_field(name=t(lang, "server.stream"), value=format_duration(totals.stream_seconds, lang=lang))
 
         voice_channels = await self.db.top_voice_channels(guild.id, since=since)
         if voice_channels:
             embed.add_field(
-                name="Популярные голосовые",
+                name=t(lang, "server.channels"),
                 value="\n".join(
-                    f"{self._channel_label(guild, cid)} — {format_duration(seconds)}"
+                    f"{self._channel_label(guild, cid, lang=lang)} — {format_duration(seconds, lang=lang)}"
                     for cid, seconds in voice_channels
                 ),
                 inline=False,
@@ -504,9 +487,9 @@ class StatsService:
         text_channels = await self.db.top_text_channels(guild.id, since=since)
         if text_channels:
             embed.add_field(
-                name="Популярные текстовые",
+                name=t(lang, "server.text"),
                 value="\n".join(
-                    f"{self._channel_label(guild, cid)} — {count} сообщ."
+                    t(lang, "server.row", channel=self._channel_label(guild, cid, lang=lang), count=count)
                     for cid, count in text_channels
                 ),
                 inline=False,
@@ -516,12 +499,12 @@ class StatsService:
         hour = await self.db.busiest_hour(guild.id, **self._weights)
         rhythm = []
         if weekday is not None:
-            rhythm.append(f"День недели: **{WEEKDAY_NAMES_SQLITE[weekday]}**")
+            rhythm.append(t(lang, "server.day", day=weekday_name(lang, weekday)))
         if hour is not None:
             # Тепловая карта не хранит даты, поэтому час всегда за всё время.
-            rhythm.append(f"Час суток: **{format_hour_range(hour)}** (за всё время)")
+            rhythm.append(t(lang, "server.hour", hour=format_hour_range(hour)))
         if rhythm:
-            embed.add_field(name="Пик активности", value="\n".join(rhythm), inline=False)
+            embed.add_field(name=t(lang, "server.peak"), value="\n".join(rhythm), inline=False)
 
-        embed.set_footer(text=self._footer(period, with_formula=False))
+        embed.set_footer(text=self._footer(period, lang=lang, with_formula=False))
         return embed

@@ -10,15 +10,22 @@ from __future__ import annotations
 import logging
 
 from .db import Database
+from .i18n import LANGUAGES, LEGACY
 
 log = logging.getLogger(__name__)
 
 EXCLUDED_CHANNELS = "excluded_channels"
+SERVER_LANGUAGE = "language"
 SUMMARY_CHANNEL = "summary_channel"
 SUMMARY_WEEKLY = "summary_weekly"
 SUMMARY_MONTHLY = "summary_monthly"
 LAST_WEEKLY = "last_weekly_summary"
 LAST_MONTHLY = "last_monthly_summary"
+
+
+def server_language(settings: dict) -> str:
+    value = settings.get(SERVER_LANGUAGE)
+    return value if value in LANGUAGES else LEGACY
 
 
 class SettingsStore:

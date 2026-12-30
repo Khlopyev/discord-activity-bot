@@ -18,8 +18,8 @@ from .cogs.admin import Admin
 from .cogs.events import EventPlanner
 from .cogs.community import Community
 from .cogs.signups import SignupButton, SignupCommands
-from .i18n import Translator
-from .cogs.leaderboard import Leaderboard
+from .i18n import Translator, t
+from .cogs.leaderboard import ActivityHelp, Leaderboard, text_language
 from .cogs.presence import PresenceTracker
 from .cogs.slash import SlashCommands
 from .cogs.summaries import Summaries
@@ -70,8 +70,7 @@ class ActivityBot(commands.Bot):
             command_prefix=(commands.when_mentioned_or(config.command_prefix)
                             if config.enable_text_commands else ()),
             intents=intents,
-            help_command=(commands.DefaultHelpCommand(no_category="Команды")
-                          if config.enable_text_commands else None),
+            help_command=ActivityHelp() if config.enable_text_commands else None,
             allowed_mentions=discord.AllowedMentions.none(),
         )
         self.config = config
@@ -152,14 +151,15 @@ class ActivityBot(commands.Bot):
     ) -> None:
         if isinstance(error, commands.CommandNotFound):
             return
+        lang = await text_language(ctx)
         if isinstance(error, commands.NoPrivateMessage):
-            await ctx.reply("Команда работает только на сервере.", mention_author=False)
+            await ctx.reply(t(lang, "text.guild"), mention_author=False)
             return
         if isinstance(error, (commands.BadArgument, commands.UserInputError)):
-            await ctx.reply(f"Не понял аргументы: {error}", mention_author=False)
+            await ctx.reply(t(lang, "text.invalid", prefix=ctx.clean_prefix, name=ctx.command.name), mention_author=False)
             return
         log.exception("Ошибка в команде %s", ctx.command, exc_info=error)
-        await ctx.reply("Что-то пошло не так, подробности в логах.", mention_author=False)
+        await ctx.reply(t(lang, "command.failed"), mention_author=False)
 
     async def close(self) -> None:
         # Флаг, а не is_closed(): второй сигнал может прийти, пока коги ещё

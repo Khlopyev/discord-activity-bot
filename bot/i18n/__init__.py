@@ -24,6 +24,20 @@ def lang_of(locale) -> str:
     return "ru" if str(value).lower().startswith("ru") else "en"
 
 
+def interaction_lang(interaction) -> str:
+    return lang_of(getattr(interaction, "locale", LEGACY))
+
+
+def weekday_name(lang: str, sqlite_day: int) -> str:
+    """SQLite numbers weekdays from Sunday."""
+    return t(lang, f"weekday.{sqlite_day}")
+
+
+def weekday_labels(lang: str) -> tuple[str, ...]:
+    """Short labels in Monday-first order for charts and reports."""
+    return tuple(t(lang, f"weekday.short.{day}") for day in range(7))
+
+
 def plural(lang: str, n: int, forms: dict) -> str:
     """Форма по правилам CLDR: one / few / many для ru, one / other для en."""
     if lang == "ru":
@@ -66,8 +80,7 @@ def error_text(lang: str, error: Exception) -> str:
 class Translator(app_commands.Translator):
     """Описания и параметры слэш-команд на языке клиента.
 
-    Базовые строки команд — английские. Команды, которые ещё не переведены,
-    написаны по-русски и остаются как есть.
+    Базовые строки команд — английские. Для русского клиента Discord получает перевод.
     """
 
     async def translate(self, string, locale, context):
@@ -78,4 +91,4 @@ class Translator(app_commands.Translator):
         return ru.COMMANDS.get(string.message)
 
 
-__all__ = ["LANGUAGES", "Locale", "Translator", "UserError", "error_text", "lang_of", "plural", "t"]
+__all__ = ["LEGACY", "interaction_lang", "weekday_name", "weekday_labels", "LANGUAGES", "Locale", "Translator", "UserError", "error_text", "lang_of", "plural", "t"]

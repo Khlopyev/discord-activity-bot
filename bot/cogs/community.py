@@ -5,14 +5,20 @@ from io import BytesIO
 
 import discord
 from discord import app_commands
-from discord.ext import commands
 
+from .localized import LocalizedCog
+from ..i18n import UserError, interaction_lang, t
 from ..community import board, insights, schedule, tournaments
 from ..timeutil import local_date, utcnow
 
 
 def choices(options):
-    return [app_commands.Choice(name=label, value=key) for key, label in options.items()]
+    items = []
+    for value, key in options.items():
+        choice = app_commands.Choice(name=t("en", key), value=value)
+        choice.name_localizations[discord.Locale.russian] = t("ru", key)
+        items.append(choice)
+    return items
 
 
 async def result(interaction, title, body):
@@ -23,74 +29,126 @@ async def result(interaction, title, body):
         await interaction.followup.send(embed=discord.Embed(title=title, description=body), ephemeral=True)
 
 
-class Community(commands.Cog):
+class Community(LocalizedCog):
     def __init__(self, bot):
         self.bot = bot
 
-    @app_commands.command(name="insight", description="Личный отчёт за последние 28 завершённых суток")
+    @app_commands.command(name="insight", description="View your activity over the last 28 complete days")
     @app_commands.choices(report=choices(insights.OPTIONS))
+    @app_commands.describe(report="Report type")
     @app_commands.guild_only()
     async def insight(self, interaction: discord.Interaction, report: app_commands.Choice[str]):
+        lang = interaction_lang(interaction)
         await interaction.response.defer(ephemeral=True)
         guild, user = interaction.guild_id, interaction.user.id
-        if self.bot.settings.is_opted_out(guild,user):
-            await interaction.followup.send("Сбор отключён. Возобновить можно через /optin.", ephemeral=True)
+        if self.bot.settings.is_opted_out(guild, user):
+            await interaction.followup.send(t(lang, "insight.off"), ephemeral=True)
             return
         cfg = self.bot.config
-        today = local_date(utcnow(),cfg.timezone)
-        series = await self.bot.db.user_daily_series(guild,user,since=(today-timedelta(days=28)).isoformat(),
-                                                    voice_weight=cfg.combined_voice_weight,
-                                                    message_weight=cfg.combined_message_weight)
-        await result(interaction,report.name,insights.insight(report.value,today,series))
+        today = local_date(utcnow(), cfg.timezone)
+        series = await self.bot.db.user_daily_series(
+            guild,
+            user,
+            since=(today - timedelta(days=28)).isoformat(),
+            voice_weight=cfg.combined_voice_weight,
+            message_weight=cfg.combined_message_weight,
+        )
+        await result(
+            interaction,
+            t(lang, insights.OPTIONS[report.value]),
+            insights.insight(report.value, today, series, lang=lang),
+        )
 
-    @app_commands.command(name="draw", description="Команды, турнирные сетки и распределение участников")
+    @app_commands.command(name="draw", description="Create teams, brackets and player assignments")
     @app_commands.choices(mode=choices(tournaments.OPTIONS))
-    @app_commands.describe(names="2–16 имён через запятую. Для посева перечислите по силе.",
-                           size="Количество команд, капитанов, этапов или мест в основе")
+    @app_commands.describe(mode="Draw type")
+    @app_commands.describe(
+        names="Enter 2–16 comma-separated names. For seeding, list strongest first.",
+        size="Number of teams, captains, stages or starting players",
+    )
     @app_commands.guild_only()
-    async def draw(self, interaction: discord.Interaction, mode: app_commands.Choice[str], names: str,
-                   size: app_commands.Range[int,1,16] = 2):
+    async def draw(
+        self,
+        interaction: discord.Interaction,
+        mode: app_commands.Choice[str],
+        names: str,
+        size: app_commands.Range[int, 1, 16] = 2,
+    ):
+        lang = interaction_lang(interaction)
         await interaction.response.defer(ephemeral=True)
         try:
-            body = tournaments.tournament(mode.value,names,size)
-        except ValueError as exc:
-            body = str(exc)
-        await result(interaction,mode.name,body)
+            body = tournaments.tournament(mode.value, names, size, lang=lang)
+        except UserError as exc:
+            body = exc.text(lang)
+        await result(interaction, t(lang, tournaments.OPTIONS[mode.value]), body)
 
-    @app_commands.command(name="timetable", description="Рассчитать расписание ивента в локальном времени участников")
+    @app_commands.command(name="timetable", description="Plan an event in each participant’s local time")
     @app_commands.choices(mode=choices(schedule.OPTIONS))
-    @app_commands.describe(start="Дата и время в зоне бота, например 2027-01-30 19:00",
-                           minutes="Длительность, для раундов — каждого раунда", parts="Количество частей или встреч",
-                           pause="Перерыв между раундами в минутах")
+    @app_commands.describe(mode="Schedule type")
+    @app_commands.describe(
+        start="Date and time in the bot’s time zone, e.g. 2027-01-30 19:00",
+        minutes="Duration in minutes (per round for multi-round events)",
+        parts="Number of parts or meetings",
+        pause="Break between rounds in minutes",
+    )
     @app_commands.guild_only()
-    async def timetable(self, interaction: discord.Interaction, mode: app_commands.Choice[str], start: str,
-                        minutes: app_commands.Range[int,1,1440] = 60, parts: app_commands.Range[int,1,16] = 4,
-                        pause: app_commands.Range[int,0,120] = 5):
+    async def timetable(
+        self,
+        interaction: discord.Interaction,
+        mode: app_commands.Choice[str],
+        start: str,
+        minutes: app_commands.Range[int, 1, 1440] = 60,
+        parts: app_commands.Range[int, 1, 16] = 4,
+        pause: app_commands.Range[int, 0, 120] = 5,
+    ):
+        lang = interaction_lang(interaction)
         await interaction.response.defer(ephemeral=True)
         try:
-            body = schedule.timetable(mode.value,start,self.bot.config.timezone,minutes,parts,pause)
-        except ValueError as exc:
-            body = str(exc)
-        await result(interaction,mode.name,body)
+            body = schedule.timetable(
+                mode.value, start, self.bot.config.timezone, minutes, parts, pause, lang=lang
+            )
+        except UserError as exc:
+            body = exc.text(lang)
+        await result(interaction, t(lang, schedule.OPTIONS[mode.value]), body)
 
-    @app_commands.command(name="board", description="Общая доска сервера, изменять могут управляющие сервером")
+    @app_commands.command(
+        name="board", description="View the server task board (editing requires Manage Server)"
+    )
     @app_commands.choices(action=choices(board.OPTIONS))
-    @app_commands.describe(task="Номер задачи", value="Описание или точный фрагмент для поиска",
-                           priority="1 — высокий, 2 — обычный, 3 — низкий")
+    @app_commands.describe(action="Board action")
+    @app_commands.describe(
+        task="Task number",
+        value="Description or exact text to search for",
+        priority="1 = high, 2 = normal, 3 = low",
+    )
     @app_commands.guild_only()
-    async def board_command(self, interaction: discord.Interaction, action: app_commands.Choice[str],
-                            task: int = 0, value: str = "", priority: app_commands.Range[int,1,3] = 2):
+    async def board_command(
+        self,
+        interaction: discord.Interaction,
+        action: app_commands.Choice[str],
+        task: int = 0,
+        value: str = "",
+        priority: app_commands.Range[int, 1, 3] = 2,
+    ):
+        lang = interaction_lang(interaction)
         await interaction.response.defer(ephemeral=True)
         if action.value not in board.READ and not interaction.permissions.manage_guild:
-            await interaction.followup.send("Для изменения доски нужно право «Управлять сервером».", ephemeral=True)
+            await interaction.followup.send(t(lang, "board.denied"), ephemeral=True)
             return
         try:
-            rows = await self.bot.db.community_board(action.value,interaction.guild_id,task,value,priority,interaction.id)
-        except ValueError as exc:
-            await interaction.followup.send(str(exc),ephemeral=True)
+            rows = await self.bot.db.community_board(
+                action.value, interaction.guild_id, task, value, priority, interaction.id
+            )
+        except UserError as exc:
+            await interaction.followup.send(exc.text(lang), ephemeral=True)
             return
         if action.value == "overview":
-            lines = [f"{board.STATUS[r['state']]}: {r['n']}" for r in rows]
+            lines = [f"{t(lang, 'board.state.' + r['state'])}: {r['n']}" for r in rows]
         else:
-            lines = [f"#{r['id']} · P{r['priority']} · {board.STATUS[r['state']]} · {r['body']}" for r in rows]
-        await result(interaction,action.name,"\n".join(lines) or "Подходящих задач нет. Проверьте номер и статус.")
+            lines = [
+                f"#{r['id']} · P{r['priority']} · {t(lang, 'board.state.' + r['state'])} · {r['body']}"
+                for r in rows
+            ]
+        await result(
+            interaction, t(lang, board.OPTIONS[action.value]), "\n".join(lines) or t(lang, "board.empty")
+        )

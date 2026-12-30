@@ -18,6 +18,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from .i18n import LEGACY, t
+
 log = logging.getLogger(__name__)
 
 WIDTH, HEIGHT = 940, 540
@@ -84,6 +86,7 @@ class CardData:
     # (подпись дня, значение) — ровно CHART_DAYS точек, слева направо
     series: list[tuple[str, float]]
     footer: str
+    lang: str = LEGACY
     # (название игры, секунды) по данным Rich Presence; None — если трекинг игр
     # выключен или участник скрыл активность в настройках приватности.
     top_game: tuple[str, int] | None = None
@@ -206,7 +209,7 @@ def _draw_header(
     draw.text((text_x, PAD + 22), name, font=fonts.get(38, bold=True), fill=TEXT)
 
     if data.rank is not None and data.rank_total:
-        subtitle = f"Место {data.rank} из {data.rank_total} · {data.guild_name}"
+        subtitle = t(data.lang, "card.rank", rank=data.rank, total=data.rank_total, guild=data.guild_name)
     else:
         subtitle = data.guild_name
     subtitle = _fit_text(draw, subtitle, fonts.get(19), WIDTH - text_x - 190)
@@ -226,7 +229,7 @@ def _draw_rank_badge(
     draw.rounded_rectangle(box, radius=22, fill=PANEL, outline=accent, width=2)
     _centred_text(draw, label, font, box[0], box[2], box[1] + 16, accent)
     _centred_text(
-        draw, "в рейтинге", fonts.get(13), box[0], box[2], box[1] + 66, TEXT_DIM
+        draw, t(data.lang, "card.badge"), fonts.get(13), box[0], box[2], box[1] + 66, TEXT_DIM
     )
 
 
@@ -235,18 +238,16 @@ def _draw_stat_panels(draw: ImageDraw.ImageDraw, data: CardData) -> None:
 
     panels = (
         (
-            "В ГОЛОСОВЫХ",
-            format_duration(data.voice_all),
-            f"неделя {format_duration(data.voice_week)}"
-            f"  ·  месяц {format_duration(data.voice_month)}",
+            t(data.lang, "card.voice"),
+            format_duration(data.voice_all, lang=data.lang),
+            t(data.lang, "card.periods", week=format_duration(data.voice_week, lang=data.lang), month=format_duration(data.voice_month, lang=data.lang)),
         ),
         (
-            "СООБЩЕНИЙ",
+            t(data.lang, "card.messages"),
             _number(data.messages_all),
-            f"неделя {_number(data.messages_week)}"
-            f"  ·  месяц {_number(data.messages_month)}",
+            t(data.lang, "card.periods", week=_number(data.messages_week), month=_number(data.messages_month)),
         ),
-        ("РЕЙТИНГ", f"{data.score:,.0f}".replace(",", " "), "очков активности"),
+        (t(data.lang, "card.score"), f"{data.score:,.0f}".replace(",", " "), t(data.lang, "card.points")),
     )
 
     gap = 16
@@ -286,13 +287,13 @@ def _draw_extras(draw: ImageDraw.ImageDraw, data: CardData) -> None:
     parts = []
     if data.top_game:
         name, seconds = data.top_game
-        parts.append(f"Чаще всего играет: {name} ({format_duration(seconds)})")
+        parts.append(t(data.lang, "card.game", game=name, time=format_duration(seconds, lang=data.lang)))
     if data.stream_all:
-        parts.append(f"Стримил: {format_duration(data.stream_all)}")
+        parts.append(t(data.lang, "card.stream", time=format_duration(data.stream_all, lang=data.lang)))
     if data.favourite_channel:
-        parts.append(f"Любимый канал: {data.favourite_channel}")
+        parts.append(t(data.lang, "card.channel", channel=data.favourite_channel))
     if data.peak_slot:
-        parts.append(f"Пик: {data.peak_slot}")
+        parts.append(t(data.lang, "card.peak", slot=data.peak_slot))
     if not parts:
         return
 
@@ -311,7 +312,7 @@ def _draw_chart(
 
     draw.text(
         (left, top - 26),
-        f"АКТИВНОСТЬ ЗА ПОСЛЕДНИЕ {len(data.series)} ДНЕЙ",
+        t(data.lang, "card.chart", days=len(data.series)),
         font=fonts.get(13, bold=True),
         fill=TEXT_DIM,
     )
@@ -352,7 +353,7 @@ def _draw_chart(
         )
 
     if peak > 0:
-        caption = f"пик {peak:,.0f}".replace(",", " ")
+        caption = t(data.lang, "card.max", value=peak).replace(",", " ")
         font = fonts.get(12)
         draw.text(
             (right - _text_width(draw, caption, font), top - 25),

@@ -17,7 +17,9 @@ from datetime import date, timedelta
 import discord
 from discord.ext import commands, tasks
 
+from ..i18n import LEGACY, t
 from ..settings import (
+    server_language,
     LAST_MONTHLY,
     LAST_WEEKLY,
     SUMMARY_CHANNEL,
@@ -81,18 +83,19 @@ class Summaries(commands.Cog):
             log.warning("Канал сводок %s на %s недоступен", channel_id, guild.name)
             return
 
+        lang = server_language(settings)
         if settings.get(SUMMARY_WEEKLY, True):
             start, end = previous_week(today)
             marker = start.strftime(ISO_DATE)
             if settings.get(LAST_WEEKLY) != marker:
-                await self._post(guild, channel, "недели", start, end)
+                await self._post(guild, channel, t(lang, "summary.week"), start, end, lang=lang)
                 await self.settings.update(guild.id, {LAST_WEEKLY: marker})
 
         if settings.get(SUMMARY_MONTHLY, True):
             start, end = previous_month(today)
             marker = start.strftime("%Y-%m")
             if settings.get(LAST_MONTHLY) != marker:
-                await self._post(guild, channel, "месяца", start, end)
+                await self._post(guild, channel, t(lang, "summary.month"), start, end, lang=lang)
                 await self.settings.update(guild.id, {LAST_MONTHLY: marker})
 
     async def _post(
@@ -102,15 +105,16 @@ class Summaries(commands.Cog):
         period_name: str,
         start: date,
         end: date,
+        *, lang: str = LEGACY,
     ) -> None:
-        embed = await self.build_summary(guild, period_name, start, end)
+        embed = await self.build_summary(guild, period_name, start, end, lang=lang)
         if embed is None:
             return
         await channel.send(embed=embed)
         log.info("Отправлена сводка %s для %s", period_name, guild.name)
 
     async def build_summary(
-        self, guild: discord.Guild, period_name: str, start: date, end: date
+        self, guild: discord.Guild, period_name: str, start: date, end: date, *, lang: str = LEGACY
     ) -> discord.Embed | None:
         since, until = start.strftime(ISO_DATE), end.strftime(ISO_DATE)
         weights = {
@@ -124,26 +128,25 @@ class Summaries(commands.Cog):
             return None
 
         embed = discord.Embed(
-            title=f"Итоги {period_name} — {guild.name}",
-            description=f"{start.strftime('%d.%m.%Y')} — {end.strftime('%d.%m.%Y')}",
+            title=t(lang, "summary.title", period=period_name, guild=guild.name),
+            description=t(lang, "summary.dates", start=start, end=end),
             colour=discord.Colour.blurple(),
         )
         if guild.icon is not None:
             embed.set_thumbnail(url=guild.icon.url)
 
-        embed.add_field(name="В голосовых", value=format_duration(totals.voice_seconds))
-        embed.add_field(name="Сообщений", value=str(totals.message_count))
-        embed.add_field(name="Активных участников", value=str(totals.active_users))
+        embed.add_field(name=t(lang, "stats.voice"), value=format_duration(totals.voice_seconds, lang=lang))
+        embed.add_field(name=t(lang, "stats.messages"), value=str(totals.message_count))
+        embed.add_field(name=t(lang, "server.active"), value=str(totals.active_users))
 
         leaders = await self.db.leaderboard(
             guild.id, "combined", limit=TOP_IN_SUMMARY, since=since, until=until, **weights
         )
         if leaders:
             embed.add_field(
-                name="Самые активные",
+                name=t(lang, "summary.top"),
                 value="\n".join(
-                    f"**{index}.** {discord.utils.escape_markdown(self.stats.display_name(guild, row))}"
-                    f" — {row.combined_score:.0f} очк."
+                    t(lang, "summary.row", index=index, name=discord.utils.escape_markdown(self.stats.display_name(guild, row)), score=row.combined_score)
                     for index, row in enumerate(leaders, start=1)
                 ),
                 inline=False,
@@ -153,14 +156,14 @@ class Summaries(commands.Cog):
             games = await self.db.top_games(guild.id, limit=3, since=since, until=until)
             if games:
                 embed.add_field(
-                    name="Во что играли",
+                    name=t(lang, "summary.games"),
                     value="\n".join(
                         f"**{discord.utils.escape_markdown(game_label(game.name))}**"
-                        f" — {format_duration(game.seconds)}"
+                        f" — {format_duration(game.seconds, lang=lang)}"
                         for game in games
                     ),
                     inline=False,
                 )
 
-        embed.set_footer(text=f"Сутки считаются по {self.config.timezone_name}")
+        embed.set_footer(text=t(lang, "summary.footer", tz=self.config.timezone_name))
         return embed

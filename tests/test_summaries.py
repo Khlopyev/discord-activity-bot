@@ -170,3 +170,42 @@ async def test_summary_game_field_stays_within_discord_limit(db):
     games = next(field for field in embed.fields if field.name == "Во что играли")
     assert len(games.value) <= EMBED_FIELD_LIMIT
     assert len(games.value.splitlines()) == 3
+
+
+@pytest.mark.asyncio
+async def test_language_persists_per_server_and_applies_to_scheduled_summaries(db):
+    from unittest.mock import AsyncMock
+
+    from bot.cogs.summaries import Summaries
+    from bot.settings import SERVER_LANGUAGE, SUMMARY_CHANNEL, SettingsStore, server_language
+    from bot.stats import StatsService
+
+    await db.upsert_guild(2, "other")
+    await SettingsStore(db).update(GUILD, {SERVER_LANGUAGE: "en", SUMMARY_CHANNEL: 123})
+    fresh = SettingsStore(db)
+    assert server_language(await fresh.get(GUILD)) == "en"
+    assert server_language(await fresh.get(2)) == "ru"
+    session = await db.open_voice_session(
+        guild_id=GUILD, user_id=ALICE, channel_id=1, joined_at=dt(8, 28, 10), is_stream=True
+    )
+    await db.close_session(session, dt(8, 28, 11), min_session_seconds=10)
+    cog = Summaries.__new__(Summaries)
+    cog.db, cog.settings, cog.config = db, fresh, make_config(leaderboard_cache_ttl=60)
+    cog.stats = StatsService(db, cog.config)
+    guild = FakeSummaryGuild()
+    guild.name = "Server"
+    channel = AsyncMock()
+    guild.get_channel = lambda cid: channel if cid == 123 else None
+    await cog._check_guild(guild, date(2026, 9, 1))
+    summaries = [call.kwargs["embed"] for call in channel.send.await_args_list]
+    assert [embed.title for embed in summaries] == ["Weekly summary · Server", "Monthly summary · Server"]
+    assert all(embed.fields[0].value == "1h 00m" for embed in summaries)
+    await cog._check_guild(guild, date(2026, 9, 1))
+    assert channel.send.await_count == 2
+
+    # Cached stats must be localized for each caller, independently of server settings.
+    for lang, unit, day in [("ru", "1ч 00м", "пятница"), ("en", "1h 00m", "Friday")]:
+        top = await cog.stats.leaderboard_embed(guild, "combined", "all", 10, lang=lang)
+        assert unit in top.description
+        server = await cog.stats.server_embed(guild, "all", lang=lang)
+        assert day in server.fields[-1].value

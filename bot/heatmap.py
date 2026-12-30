@@ -14,6 +14,7 @@ from io import BytesIO
 
 from PIL import Image, ImageDraw
 
+from .i18n import LEGACY, t, weekday_labels
 from .card import (
     ACCENT,
     ACCENT_SOFT,
@@ -36,7 +37,7 @@ ROWS, COLS = 7, 24
 
 # Строки идут с понедельника — так читают люди, хотя в БД неделя начинается
 # с воскресенья (нотация strftime('%w')).
-WEEKDAY_LABELS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+WEEKDAY_LABELS = weekday_labels(LEGACY)
 DISPLAY_TO_SQLITE = (1, 2, 3, 4, 5, 6, 0)
 
 
@@ -47,6 +48,7 @@ class HeatmapData:
     # (день недели в нотации SQLite, час) -> вес активности
     slots: dict[tuple[int, int], float]
     footer: str
+    lang: str = LEGACY
 
 
 def render_heatmap(data: HeatmapData) -> bytes:
@@ -63,8 +65,8 @@ def render_heatmap(data: HeatmapData) -> bytes:
 
     _draw_hour_labels(draw, cell_w)
     _draw_cells(draw, data, cell_w, cell_h, peak)
-    _draw_weekday_labels(draw, cell_h)
-    _draw_legend(draw, cell_h)
+    _draw_weekday_labels(draw, cell_h, data.lang)
+    _draw_legend(draw, cell_h, data.lang)
 
     draw.text((PAD, HEIGHT - 26), data.footer, font=fonts.get(13), fill=TEXT_DIM)
 
@@ -109,17 +111,17 @@ def _draw_cells(
             )
 
 
-def _draw_weekday_labels(draw: ImageDraw.ImageDraw, cell_h: float) -> None:
+def _draw_weekday_labels(draw: ImageDraw.ImageDraw, cell_h: float, lang: str) -> None:
     font = fonts.get(13, bold=True)
-    for row, label in enumerate(WEEKDAY_LABELS):
+    for row, label in enumerate(weekday_labels(lang)):
         y = GRID_TOP + row * (cell_h + CELL_GAP) + cell_h / 2 - 8
         draw.text((PAD, y), label, font=font, fill=TEXT_MUTED)
 
 
-def _draw_legend(draw: ImageDraw.ImageDraw, cell_h: float) -> None:
+def _draw_legend(draw: ImageDraw.ImageDraw, cell_h: float, lang: str) -> None:
     y = GRID_TOP + ROWS * (cell_h + CELL_GAP) + 18
     font = fonts.get(12)
-    draw.text((GRID_LEFT, y + 2), "реже", font=font, fill=TEXT_DIM)
+    draw.text((GRID_LEFT, y + 2), t(lang, "heatmap.less"), font=font, fill=TEXT_DIM)
 
     x = GRID_LEFT + 44
     steps = 6
@@ -127,7 +129,7 @@ def _draw_legend(draw: ImageDraw.ImageDraw, cell_h: float) -> None:
         colour = _mix(PANEL, ACCENT_SOFT, (step + 1) / steps)
         draw.rounded_rectangle((x, y, x + 22, y + 16), radius=3, fill=colour)
         x += 26
-    draw.text((x + 6, y + 2), "чаще", font=font, fill=TEXT_DIM)
+    draw.text((x + 6, y + 2), t(lang, "heatmap.more"), font=font, fill=TEXT_DIM)
 
     draw.line(
         (GRID_LEFT, y - 10, WIDTH - PAD, y - 10), fill=PANEL_EDGE, width=1

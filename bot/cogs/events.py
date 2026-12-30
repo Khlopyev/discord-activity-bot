@@ -4,24 +4,25 @@ from datetime import timedelta
 
 import discord
 from discord import app_commands
-from discord.ext import commands
 
+from .localized import LocalizedCog
+from ..i18n import interaction_lang, t, weekday_name
 from ..event_times import event_slots
-from ..timeutil import WEEKDAY_NAMES_SQLITE
 
 
-class EventPlanner(commands.Cog):
+class EventPlanner(LocalizedCog):
     def __init__(self, bot):
         self.bot = bot
 
-    @app_commands.command(name="event-times", description="Подобрать время для ивента по активности сервера")
-    @app_commands.describe(hours="Длительность в часах", vote="Опубликовать голосование на сутки (Управлять сервером)")
+    @app_commands.command(name="event-times", description="Find the best time for an event using server activity")
+    @app_commands.describe(hours="Duration in hours", vote="Post a 24-hour poll (requires Manage Server)")
     @app_commands.guild_only()
     @app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
     async def event_times(self, interaction: discord.Interaction,
                           hours: app_commands.Range[int, 1, 3] = 1, vote: bool = False):
+        lang = interaction_lang(interaction)
         if vote and not interaction.permissions.manage_guild:
-            await interaction.response.send_message("Для публикации нужно право «Управлять сервером».", ephemeral=True)
+            await interaction.response.send_message(t(lang, "event.denied"), ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
         cfg = self.bot.config
@@ -30,30 +31,31 @@ class EventPlanner(commands.Cog):
         choices = []
         for day, hour in event_slots(grid, hours):
             end = hour + hours
-            suffix = " (+1 день)" if end >= 24 else ""
-            choices.append(f"{WEEKDAY_NAMES_SQLITE[day]} {hour:02}:00–{end % 24:02}:00{suffix}")
+            suffix = t(lang, "event.tomorrow") if end >= 24 else ""
+            choices.append(f"{weekday_name(lang, day)} {hour:02}:00–{end % 24:02}:00{suffix}")
         if not choices:
-            await interaction.followup.send("Для такой длительности пока мало истории. Попробуйте интервал короче.")
+            await interaction.followup.send(t(lang, "event.empty"))
             return
-        summary = f"По активности сервера за всё время · {cfg.timezone_name}\n" + "\n".join(choices)
+        summary = t(lang, "event.history", tz=cfg.timezone_name) + "\n".join(choices)
         if not vote or len(choices) < 2:
             if vote:
-                summary += "\nДля опроса нужны хотя бы два варианта."
+                summary += t(lang, "event.minimum")
             await interaction.followup.send(summary)
             return
-        poll = discord.Poll(question=f"Когда удобнее провести ивент? ({cfg.timezone_name})",
+        poll = discord.Poll(question=t(lang, "event.question", tz=cfg.timezone_name),
                             duration=timedelta(days=1), multiple=True)
         for choice in choices:
             poll.add_answer(text=choice)
         try:
             message = await interaction.channel.send(poll=poll)
         except discord.HTTPException:
-            await interaction.followup.send(summary + "\nDiscord отклонил публикацию опроса. Проверьте права бота в канале.")
+            await interaction.followup.send(summary + t(lang, "event.rejected"))
             return
-        await interaction.followup.send(f"Голосование открыто на сутки: {message.jump_url}")
+        await interaction.followup.send(t(lang, "event.posted", url=message.jump_url))
 
     async def cog_app_command_error(self, interaction, error):
+        lang = interaction_lang(interaction)
         if isinstance(error, app_commands.CommandOnCooldown):
-            await interaction.response.send_message(f"Повторите через {error.retry_after:.0f} с.", ephemeral=True)
+            await interaction.response.send_message(t(lang, "event.cooldown", seconds=error.retry_after), ephemeral=True)
             return
-        raise error
+        await super().cog_app_command_error(interaction, error)

@@ -9,10 +9,10 @@ from pathlib import PurePath
 
 import discord
 from discord import app_commands
-from discord.ext import commands
 
+from .localized import LocalizedCog
 from ..community.schedule import parse_moment
-from ..i18n import error_text, lang_of, t
+from ..i18n import UserError, lang_of, t
 
 log = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ CARD_ACTIONS = ("join", "maybe", "no", "checkin", "status")
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 FIELD_LIMIT = 900  # Четыре списка по 900 плюс описание укладываются в 6000 символов embed.
 CLEAR = "-"
-LANGUAGE_CHOICES = [app_commands.Choice(name="Русский", value="ru"),
+LANGUAGE_CHOICES = [app_commands.Choice(name="Russian", value="ru"),
                     app_commands.Choice(name="English", value="en")]
 
 
@@ -52,8 +52,8 @@ class SignupButton(discord.ui.DynamicItem[discord.ui.Button],
             state = await store.update(
                 interaction.guild_id, interaction.channel_id, self.event, interaction.user.id, self.action
             )
-        except ValueError as exc:
-            await interaction.followup.send(error_text(lang, exc), ephemeral=True)
+        except UserError as exc:
+            await interaction.followup.send(exc.text(lang), ephemeral=True)
             # Кнопки закрытого ивента на старом сообщении убираем при первом же клике.
             await refresh(store, interaction.guild_id, interaction.channel_id, self.event, interaction.message)
             return
@@ -150,7 +150,7 @@ def ping_for(role):
     return {"content": role.mention, "allowed_mentions": discord.AllowedMentions(roles=[role])}
 
 
-class SignupCommands(commands.Cog):
+class SignupCommands(LocalizedCog):
     signup = app_commands.Group(name="signup", description="Event sign-ups in this channel", guild_only=True)
 
     def __init__(self, bot):
@@ -357,10 +357,8 @@ class SignupCommands(commands.Cog):
         lang = lang_of(interaction.locale)
         if isinstance(error, app_commands.MissingPermissions):
             message = t(lang, "signup.error.permission")
-        elif isinstance(getattr(error, "original", None), ValueError):
-            message = error_text(lang, error.original)
         else:
-            raise error
+            return await super().cog_app_command_error(interaction, error)
         if interaction.response.is_done():
             await interaction.followup.send(message, ephemeral=True)
         else:

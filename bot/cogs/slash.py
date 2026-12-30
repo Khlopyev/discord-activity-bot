@@ -5,39 +5,38 @@
 
 from __future__ import annotations
 
-import logging
-
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from ..i18n import lang_of, t
+from .localized import LocalizedCog
+from ..i18n import interaction_lang, t
 from ..stats import MAX_LIMIT, StatsService
 
-log = logging.getLogger(__name__)
-
 METRIC_CHOICES = [
-    app_commands.Choice(name="Голосовые каналы", value="voice"),
-    app_commands.Choice(name="Сообщения", value="text"),
-    app_commands.Choice(name="Общий рейтинг", value="combined"),
+    app_commands.Choice(name="Voice channels", value="voice"),
+    app_commands.Choice(name="Messages", value="text"),
+    app_commands.Choice(name="Overall score", value="combined"),
 ]
 
 PERIOD_CHOICES = [
-    app_commands.Choice(name="Сегодня", value="day"),
-    app_commands.Choice(name="Неделя", value="week"),
-    app_commands.Choice(name="Месяц", value="month"),
-    app_commands.Choice(name="Всё время", value="all"),
+    app_commands.Choice(name="Today", value="day"),
+    app_commands.Choice(name="This week", value="week"),
+    app_commands.Choice(name="This month", value="month"),
+    app_commands.Choice(name="All time", value="all"),
 ]
 
 
-class SlashCommands(commands.Cog):
+class SlashCommands(LocalizedCog):
+    error_key = "activity.error"
+
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.stats: StatsService = bot.stats
 
-    @app_commands.command(name="leaderboard", description="Топ активных участников сервера")
+    @app_commands.command(name="leaderboard", description="Show the most active server members")
     @app_commands.describe(
-        metric="Что считаем", period="За какой период", limit="Сколько мест показать (1-25)"
+        metric="Ranking metric", period="Time period", limit="Number of places to show (1–25)"
     )
     @app_commands.choices(metric=METRIC_CHOICES, period=PERIOD_CHOICES)
     @app_commands.guild_only()
@@ -52,7 +51,7 @@ class SlashCommands(commands.Cog):
             interaction.guild,
             metric.value if metric else "combined",
             period.value if period else "all",
-            limit,
+            limit, lang=interaction_lang(interaction),
         )
         await interaction.response.send_message(embed=embed)
 
@@ -61,13 +60,13 @@ class SlashCommands(commands.Cog):
     @app_commands.guild_only()
     async def season(self, interaction: discord.Interaction, previous: bool = False):
         await interaction.response.defer()
-        embed = await self.stats.season_embed(interaction.guild, previous, lang=lang_of(interaction.locale))
+        embed = await self.stats.season_embed(interaction.guild, previous, lang=interaction_lang(interaction))
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="progress", description="View your level, XP and weekly goals")
     @app_commands.guild_only()
     async def progress(self, interaction: discord.Interaction):
-        lang = lang_of(interaction.locale)
+        lang = interaction_lang(interaction)
         if self.bot.settings.is_opted_out(interaction.guild_id, interaction.user.id):
             await interaction.response.send_message(t(lang, "progress.off"), ephemeral=True)
             return
@@ -80,11 +79,11 @@ class SlashCommands(commands.Cog):
     @app_commands.guild_only()
     async def trend(self, interaction: discord.Interaction, user: discord.Member | None = None):
         await interaction.response.defer()
-        embed = await self.stats.trend_embed(interaction.guild, user or interaction.user, lang=lang_of(interaction.locale))
+        embed = await self.stats.trend_embed(interaction.guild, user or interaction.user, lang=interaction_lang(interaction))
         await interaction.followup.send(embed=embed)
 
-    @app_commands.command(name="stats", description="Статистика активности участника")
-    @app_commands.describe(user="Чью статистику показать", period="За какой период")
+    @app_commands.command(name="stats", description="View a member’s activity")
+    @app_commands.describe(user="Member to show", period="Time period")
     @app_commands.choices(period=PERIOD_CHOICES)
     @app_commands.guild_only()
     async def stats_command(
@@ -94,27 +93,27 @@ class SlashCommands(commands.Cog):
         period: app_commands.Choice[str] | None = None,
     ) -> None:
         embed = await self.stats.user_embed(
-            interaction.guild, user or interaction.user, period.value if period else "all"
+            interaction.guild, user or interaction.user, period.value if period else "all", lang=interaction_lang(interaction)
         )
         await interaction.response.send_message(embed=embed)
 
     @app_commands.command(
-        name="heatmap", description="Тепловая карта активности по дням недели и часам"
+        name="heatmap", description="Show activity by weekday and hour"
     )
-    @app_commands.describe(user="Чью карту показать. Без него — по всему серверу")
+    @app_commands.describe(user="Member to show (defaults to the entire server)")
     @app_commands.guild_only()
     async def heatmap(
         self, interaction: discord.Interaction, user: discord.Member | None = None
     ) -> None:
         await interaction.response.defer()
-        image, error = await self.stats.heatmap_image(interaction.guild, user)
+        image, error = await self.stats.heatmap_image(interaction.guild, user, lang=interaction_lang(interaction))
         if image is None:
             await interaction.followup.send(error)
             return
         await interaction.followup.send(file=image)
 
-    @app_commands.command(name="games", description="Во что чаще всего играют на сервере")
-    @app_commands.describe(period="За какой период", limit="Сколько игр показать (1-25)")
+    @app_commands.command(name="games", description="Show the most played games on this server")
+    @app_commands.describe(period="Time period", limit="Number of games to show (1–25)")
     @app_commands.choices(period=PERIOD_CHOICES)
     @app_commands.guild_only()
     async def games(
@@ -129,12 +128,12 @@ class SlashCommands(commands.Cog):
         # не упираться.
         await interaction.response.defer()
         embed = await self.stats.games_embed(
-            interaction.guild, period.value if period else "all", limit
+            interaction.guild, period.value if period else "all", limit, lang=interaction_lang(interaction)
         )
         await interaction.followup.send(embed=embed)
 
-    @app_commands.command(name="profile", description="Карточка активности участника")
-    @app_commands.describe(user="Чью карточку показать")
+    @app_commands.command(name="profile", description="Show a member’s activity card")
+    @app_commands.describe(user="Member whose card to show")
     @app_commands.guild_only()
     async def profile(
         self, interaction: discord.Interaction, user: discord.Member | None = None
@@ -142,11 +141,11 @@ class SlashCommands(commands.Cog):
         # Рендер и скачивание аватара занимают заметное время — отвечаем отложенно,
         # иначе Discord закроет взаимодействие по трёхсекундному таймауту.
         await interaction.response.defer()
-        card = await self.stats.profile_card(interaction.guild, user or interaction.user)
+        card = await self.stats.profile_card(interaction.guild, user or interaction.user, lang=interaction_lang(interaction))
         await interaction.followup.send(file=card)
 
-    @app_commands.command(name="serverstats", description="Общая сводка по серверу")
-    @app_commands.describe(period="За какой период")
+    @app_commands.command(name="serverstats", description="View server activity")
+    @app_commands.describe(period="Time period")
     @app_commands.choices(period=PERIOD_CHOICES)
     @app_commands.guild_only()
     async def serverstats(
@@ -158,18 +157,6 @@ class SlashCommands(commands.Cog):
         # каждый из которых читает гильдию целиком.
         await interaction.response.defer()
         embed = await self.stats.server_embed(
-            interaction.guild, period.value if period else "all"
+            interaction.guild, period.value if period else "all", lang=interaction_lang(interaction)
         )
         await interaction.followup.send(embed=embed)
-
-    async def cog_app_command_error(
-        self, interaction: discord.Interaction, error: app_commands.AppCommandError
-    ) -> None:
-        log.exception("Ошибка слэш-команды", exc_info=error)
-        message = "Что-то пошло не так, подробности в логах."
-        if interaction.command and interaction.command.name in {"trend", "season", "progress"}:
-            message = t(lang_of(interaction.locale), "activity.error")
-        if interaction.response.is_done():
-            await interaction.followup.send(message, ephemeral=True)
-        else:
-            await interaction.response.send_message(message, ephemeral=True)

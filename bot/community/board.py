@@ -1,13 +1,14 @@
 """Внутрисерверная доска. Содержимое открыто участникам сервера."""
 
+from ..i18n import UserError
+
 OPTIONS = {
-    "new": "Создать задачу", "list": "Открытые задачи", "show": "Карточка задачи",
-    "edit": "Изменить описание", "priority": "Назначить приоритет", "start": "Взять в работу",
-    "done": "Завершить", "reopen": "Вернуть в очередь", "archive": "Архивировать",
-    "search": "Найти по тексту", "history": "Завершённые и архив", "overview": "Сводка по статусам",
+    "new": "board.option.new", "list": "board.option.list", "show": "board.option.show",
+    "edit": "board.option.edit", "priority": "board.option.priority", "start": "board.option.start",
+    "done": "board.option.done", "reopen": "board.option.reopen", "archive": "board.option.archive",
+    "search": "board.option.search", "history": "board.option.history", "overview": "board.option.overview",
 }
 READ = {"list","show","search","history","overview"}
-STATUS = {"open":"в очереди","busy":"в работе","done":"готово","archived":"архив"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS community_tasks (
@@ -26,11 +27,11 @@ def board_query(action, guild, task=0, value="", priority=2, request_id=None):
     """Каждая операция атомарна и ограничена сервером. Возвращает SQL и параметры."""
     args = {"g":guild,"id":task,"v":value.strip(),"p":priority,"request":request_id}
     if action not in OPTIONS or not 1 <= priority <= 3:
-        raise ValueError("Проверьте действие и приоритет (1 — высокий, 3 — низкий).")
+        raise UserError("board.error.priority")
     if action in ("new","edit","search") and not 1 <= len(args["v"]) <= 300:
-        raise ValueError("Введите текст длиной от 1 до 300 символов.")
+        raise UserError("board.error.text")
     if action not in {"new","list","history","search","overview"} and task < 1:
-        raise ValueError("Укажите номер задачи.")
+        raise UserError("board.error.task")
     if action == "new":
         return ("""INSERT INTO community_tasks(guild_id,body,priority,request_id)
                    VALUES (:g,:v,:p,:request)

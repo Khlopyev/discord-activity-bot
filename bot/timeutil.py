@@ -11,23 +11,6 @@ from zoneinfo import ZoneInfo
 
 ISO_DATE = "%Y-%m-%d"
 
-# SQLite strftime('%w') отдаёт 0=воскресенье, Python date.weekday() — 0=понедельник.
-WEEKDAY_NAMES_SQLITE = (
-    "воскресенье",
-    "понедельник",
-    "вторник",
-    "среда",
-    "четверг",
-    "пятница",
-    "суббота",
-)
-
-PERIOD_TITLES = {
-    "day": "за сегодня",
-    "week": "за неделю",
-    "month": "за месяц",
-    "all": "за всё время",
-}
 
 
 def utcnow() -> datetime:

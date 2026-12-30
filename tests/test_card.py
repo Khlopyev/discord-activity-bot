@@ -219,3 +219,24 @@ def test_newline_in_names_does_not_break_the_card():
 def test_newline_in_chart_label_does_not_break_the_card():
     series = [("1\n2", 5.0)] + [(str(i), float(i)) for i in range(2, CHART_DAYS + 1)]
     assert render(make_card(series=series)).size == (WIDTH, HEIGHT)
+
+
+def test_english_image_labels(monkeypatch):
+    from PIL import ImageDraw
+
+    from bot.heatmap import HeatmapData, render_heatmap
+
+    labels = []
+    draw = ImageDraw.ImageDraw.text
+
+    def capture(self, xy, text, *args, **kwargs):
+        labels.append(text)
+        return draw(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture)
+    render(make_card(lang="en", display_name="Alex", guild_name="Server", footer="UTC"))
+    assert {"VOICE TIME", "MESSAGES", "SCORE", "Rank 2 of 17 · Server"} <= set(labels)
+    assert any("1d 1h 00m" in label for label in labels)
+    render_heatmap(HeatmapData(title="Server", subtitle="Activity", footer="UTC", slots={}, lang="en"))
+    assert {"Mon", "Sun", "less", "more"} <= set(labels)
+    assert not any("а" <= c.lower() <= "я" for text in labels for c in text)
