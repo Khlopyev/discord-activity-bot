@@ -64,9 +64,14 @@ class SignupButton(discord.ui.DynamicItem[discord.ui.Button],
             body = state.position(lang) + "\n" + t(
                 lang, "signup.reply.counts", main=min(state.total, state.capacity),
                 capacity=state.capacity, reserve=max(0, state.total - state.capacity))
-        await interaction.followup.send(body, ephemeral=True)
-        if self.action != "status":
-            await refresh(store, interaction.guild_id, interaction.channel_id, self.event, interaction.message)
+        try:
+            await interaction.followup.send(body, ephemeral=True)
+        finally:
+            if self.action != "status":
+                # Ответ уже в БД. За время публикации карточка могла смениться,
+                # поэтому выбираем сообщение под блокировкой внутри refresh.
+                await refresh(store, interaction.guild_id, interaction.channel_id, self.event,
+                              interaction.message, target=interaction.channel)
 
 
 def mentions(lang, users, ready=(), limit=FIELD_LIMIT):
@@ -150,7 +155,7 @@ async def refresh(store, guild, channel, event, message=None, *, target=None):
             state = await store.update(guild, channel, event, 0, "roster")
         except UserError:
             return False
-        if target is not None and state.message_id:
+        if target is not None and state.message_id and (message is None or message.id != state.message_id):
             message = target.get_partial_message(state.message_id)
         if message is None:
             return False

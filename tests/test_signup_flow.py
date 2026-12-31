@@ -6,6 +6,7 @@ Discord заменён заглушками: канал хранит отпра�
 сообщения через шаблон custom_id и перерисовка карточки после каждого клика.
 """
 
+import asyncio
 import io
 import itertools
 import re
@@ -433,6 +434,63 @@ async def test_republish_retires_previous_card_and_rejects_stale_clicks(tmp_path
         _, listing = await command(db, "list", C, channel, manage=False)
         assert current.jump_url in listing and "занято 1/1 · резерв 1" in listing
         assert not ids(listing)
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["join", "no"])
+async def test_reply_during_republish_updates_current_card(tmp_path, action):
+    db = await open_db(tmp_path / "activity.db")
+    try:
+        channel = Channel()
+        await command(db, "create", ORG, channel, title="Game", places=1)
+        old = channel.last
+        event = event_of(old)
+        if action == "no":
+            await press(db, A, old, "join")
+            await press(db, B, old, "join")
+
+        # Discord ещё отправляет новую карточку со снимком прежнего состава.
+        # Дожидаемся подтверждения записи в БД до возврата из send().
+        send = channel.send
+        confirmed = asyncio.Event()
+        click = interaction(db, A, channel, message=old)
+        click.followup.send.side_effect = lambda *a, **kw: confirmed.set()
+
+        async with asyncio.TaskGroup() as tasks:
+            async def delayed_send(**kwargs):
+                tasks.create_task(SignupButton(event, action).callback(click))
+                await asyncio.wait_for(confirmed.wait(), timeout=5)
+                return await send(**kwargs)
+
+            channel.send = delayed_send
+            await command(db, "publish", ORG, channel, event=event)
+
+        current = channel.last
+        assert not old.buttons and current.jump_url in old.embed.description
+        assert ids(current.field("✅ Идут (1/1)")) == [A if action == "join" else B]
+        assert current.field("⏳ Резерв") is None
+        if action == "no":
+            assert ids(current.field("❌ Не идут (1)")) == [A]
+        assert "старая карточка" in await press(db, C, old, "join")
+        assert ids(current.field("✅ Идут (1/1)")) == [A if action == "join" else B]
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_card_updates_even_if_private_confirmation_fails(tmp_path):
+    db = await open_db(tmp_path / "activity.db")
+    try:
+        channel = Channel()
+        await command(db, "create", ORG, channel, title="Game", places=1)
+        message = channel.last
+        click = interaction(db, A, channel, message=message)
+        click.followup.send.side_effect = TimeoutError("confirmation")
+        with pytest.raises(TimeoutError, match="confirmation"):
+            await SignupButton(event_of(message), "join").callback(click)
+        assert ids(message.field("✅ Идут (1/1)")) == [A]
     finally:
         await db.close()
 
