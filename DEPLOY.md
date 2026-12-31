@@ -307,18 +307,24 @@ PS> ssh-keygen -t ed25519 -C "github-actions" -f $env:USERPROFILE\.ssh\deploy_ke
 PS> type $env:USERPROFILE\.ssh\deploy_key.pub | ssh bot@ВАШ_IP "cat >> ~/.ssh/authorized_keys"
 ```
 
-**4. Секреты репозитория.** Значение `SSH_KNOWN_HOSTS` получите командой
-`ssh-keyscan ВАШ_IP` и вставьте вывод целиком.
+**4. Секреты репозитория.** Откройте Settings → Secrets and variables → Actions
+или выполните команды ниже из каталога репозитория. В `SSH_KNOWN_HOSTS` добавьте
+строку с ключом сервера из `known_hosts`, сверив отпечаток через консоль VPS.
 
 ```
-PS> gh secret set SSH_KEY < $env:USERPROFILE\.ssh\deploy_key
+PS> Get-Content -Raw "$env:USERPROFILE\.ssh\deploy_key" | gh secret set SSH_KEY
 PS> gh secret set SSH_HOST
 PS> gh secret set SSH_USER
 PS> gh secret set SSH_KNOWN_HOSTS
-PS> gh secret set DEPLOY_PATH
 ```
 
-`DEPLOY_PATH` — путь на сервере, например `/home/bot/discord-acb`.
+По умолчанию каталог на сервере — `~/discord-acb`. Для другого пути задайте
+необязательный секрет `DEPLOY_PATH`, например `/home/bot/my-bot`.
+
+Если отсутствует хотя бы один из четырёх обязательных секретов SSH, шаг
+«Проверить настройки SSH» завершится ошибкой до подключения к серверу.
+В сводке запуска будут только названия недостающих секретов. После их
+добавления запустите «Развёртывание» вручную из ветки `main`.
 
 Дальше выкат сводится к обычному:
 

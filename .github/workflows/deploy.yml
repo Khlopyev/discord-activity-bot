@@ -13,44 +13,59 @@ concurrency:
   group: deploy
   cancel-in-progress: false
 
+permissions: {}
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
     if: >
-      github.event_name == 'workflow_dispatch' ||
-      github.event.workflow_run.conclusion == 'success'
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success'))
     steps:
-      - name: Проверить, настроен ли сервер
-        id: check
+      - name: Проверить настройки SSH
         env:
-          HOST: ${{ secrets.SSH_HOST }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        shell: bash
         run: |
-          # Пока секреты не заданы, выкат пропускается: иначе каждый push
-          # помечался бы красным из-за ненастроенного развёртывания.
-          if [ -z "$HOST" ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Секреты SSH не заданы — выкат пропущен."
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+          missing=()
+          for name in SSH_HOST SSH_USER SSH_KEY SSH_KNOWN_HOSTS; do
+            if [[ ! ${!name} =~ [^[:space:]] ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            reason="Выкладка на VPS не выполнена. Не заданы секреты GitHub Actions: ${missing[*]}"
+            echo "::error::$reason"
+            echo "## $reason" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
       - name: Подготовить SSH
-        if: steps.check.outputs.ready == 'true'
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
+          umask 077
           mkdir -p ~/.ssh
-          echo "${{ secrets.SSH_KEY }}" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          # Отпечаток берём из секрета, а не из ssh-keyscan: иначе первый же
-          # запуск доверился бы любому хосту, который ответит по этому адресу.
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
-          chmod 644 ~/.ssh/known_hosts
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
 
       - name: Выкатить
-        if: steps.check.outputs.ready == 'true'
         env:
           HOST: ${{ secrets.SSH_HOST }}
-          USER: ${{ secrets.SSH_USER }}
+          SSH_USER: ${{ secrets.SSH_USER }}
           DIR: ${{ secrets.DEPLOY_PATH }}
         run: |
-          ssh -i ~/.ssh/id_ed25519 "$USER@$HOST" \
-            "cd ${DIR:-~/discord-acb} && ./deploy.sh"
+          if [[ -z "$DIR" || "$DIR" == '~/'* ]]; then
+            DIR=${DIR:-'~/discord-acb'}
+            DIR=${DIR:2}
+          fi
+          printf -v remote_dir '%q' "$DIR"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/id_ed25519 \
+            "$SSH_USER@$HOST" "cd $remote_dir && ./deploy.sh"
+          echo '## Выкладка на VPS завершена' >> "$GITHUB_STEP_SUMMARY"
